@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="To Buy" />
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)" />
+  <title>Things to Buy</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- App Header -->
+    <header class="app-header">
+      <div class="header-top">
+        <div class="header-titles">
+          <h1 id="screen-title" class="header-title">To Buy</h1>
+          <p id="screen-subtitle" class="header-subtitle">0 items</p>
+        </div>
+
+        <div class="header-actions">
+          <button
+            id="toggle-search-btn"
+            type="button"
+            class="icon-btn"
+            title="Search"
+            aria-label="Search items"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="M20 20l-3.5-3.5" stroke-linecap="round"></path>
+            </svg>
+          </button>
+
+          <button
+            id="open-categories-btn"
+            type="button"
+            class="icon-btn"
+            title="Manage Categories"
+            aria-label="Manage Categories"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" stroke-linejoin="round"></path>
+              <circle cx="7" cy="7" r="1.5" fill="currentColor"></circle>
+            </svg>
+          </button>
+
+          <button id="open-add-btn" type="button" class="primary-pill-btn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" stroke-linecap="round"></path>
+            </svg>
+            Add
+          </button>
+        </div>
+      </div>
+
+      <!-- Collapsible Search Bar -->
+      <div id="search-row" class="search-row hidden">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="M20 20l-3.5-3.5" stroke-linecap="round"></path>
+        </svg>
+        <input
+          id="search-input"
+          type="search"
+          class="search-input"
+          placeholder="Search items, notes, or categories..."
+          autocomplete="off"
+        />
+        <button id="search-clear-btn" type="button" class="search-clear-btn hidden">Clear</button>
+      </div>
+
+      <!-- Category Filter Strip -->
+      <div id="category-bar" class="category-bar"></div>
+    </header>
+
+    <!-- Main Scrollable Content -->
+    <main id="app-body" class="app-body"></main>
+
+    <!-- Undo Toast -->
+    <div id="undo-toast" class="undo-toast hidden" role="status" aria-live="polite">
+      <div class="undo-left">
+        <span class="undo-dot"></span>
+        <span id="undo-message" class="undo-msg">Saved</span>
+      </div>
+      <button id="undo-btn" type="button" class="undo-btn">Undo</button>
+    </div>
+
+    <!-- Bottom Tab Bar -->
+    <nav class="tab-bar" aria-label="Primary">
+      <button type="button" data-tab="to-buy" class="tab-btn active">
+        <span class="tab-icon-wrap">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M6 6h15l-1.5 9h-12z" stroke-linejoin="round"></path>
+            <path d="M6 6L5 3H2" stroke-linecap="round"></path>
+            <circle cx="9" cy="20" r="1"></circle>
+            <circle cx="18" cy="20" r="1"></circle>
+          </svg>
+          <span id="to-buy-badge" class="tab-badge hidden">0</span>
+        </span>
+        <span>To Buy</span>
+      </button>
+
+      <button type="button" data-tab="all-items" class="tab-btn">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <rect x="3" y="4" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="4" width="7" height="7" rx="1.5"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+        </svg>
+        <span>All Items</span>
+      </button>
+
+      <button type="button" data-tab="history" class="tab-btn">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M12 7v5l3 2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+        <span>History</span>
+      </button>
+    </nav>
+
+    <!-- 1. Item Detail / Edit Sheet -->
+    <div id="detail-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Item details">
+      <div class="sheet-panel">
+        <div class="sheet-handle"></div>
+        <div id="detail-content" class="sheet-scroll"></div>
+      </div>
+    </div>
+
+    <!-- 2. Record Purchase ("Bought") Sheet -->
+    <div id="bought-sheet" class="sheet-backdrop z-high hidden" role="dialog" aria-modal="true" aria-label="Record purchase">
+      <div class="sheet-panel">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <div>
+            <h2 class="sheet-title">Record Purchase</h2>
+            <p id="bought-item-subtitle" class="sheet-subtitle"></p>
+          </div>
+          <button id="close-bought-btn" type="button" class="sheet-muted-btn">Cancel</button>
+        </div>
+
+        <form id="bought-form" class="form-stack sheet-scroll">
+          <div>
+            <label for="bought-date" class="field-label">Purchase Date</label>
+            <input id="bought-date" type="date" required class="field-input" />
+          </div>
+
+          <div>
+            <label for="bought-note" class="field-label">Note / Remarks</label>
+            <input id="bought-note" type="text" placeholder="Brand, store, price, or remarks" class="field-input" />
+          </div>
+
+          <div id="bought-behavior-hint" class="hint-box"></div>
+
+          <div class="btn-row-2">
+            <button id="cancel-bought-btn" type="button" class="btn-secondary">Cancel</button>
+            <button type="submit" class="btn-primary">Save Purchase</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- 3. Add Item Sheet -->
+    <div id="add-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="New item">
+      <div class="sheet-panel">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h2 class="sheet-title">New Item</h2>
+          <button id="close-add-btn" type="button" class="sheet-muted-btn">Cancel</button>
+        </div>
+
+        <form id="add-form" class="form-stack sheet-scroll">
+          <div>
+            <label for="new-name" class="field-label">Item Name</label>
+            <input id="new-name" type="text" required placeholder="e.g., Paper Towels" class="field-input" />
+          </div>
+
+          <div>
+            <div class="field-label-row">
+              <label for="new-category" class="field-label">Category</label>
+              <button id="toggle-inline-cat-btn" type="button" class="sheet-link-btn">+ New</button>
+            </div>
+            <select id="new-category" class="field-select"></select>
+
+            <div id="inline-cat-box" class="inline-cat-box hidden">
+              <div class="inline-row">
+                <input id="inline-cat-name" type="text" placeholder="Category name" class="compact-input" />
+                <button id="inline-cat-create-btn" type="button" class="compact-btn">Create</button>
+              </div>
+              <div class="inline-row" style="justify-content: space-between;">
+                <span class="sheet-subtitle" style="margin:0;">Color</span>
+                <div id="inline-cat-swatches" class="swatch-row"></div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <span class="field-label">Purchase Type</span>
+            <div class="segmented">
+              <button id="type-onetime-btn" type="button" class="seg-btn active">One-time</button>
+              <button id="type-recurring-btn" type="button" class="seg-btn">Recurring</button>
+            </div>
+          </div>
+
+          <div>
+            <label for="new-note" class="field-label">Note / Remarks (optional)</label>
+            <input id="new-note" type="text" placeholder="Brand, size, or store" class="field-input" />
+          </div>
+
+          <button type="submit" class="btn-primary">Add to To Buy</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- 4. Manage Categories + Backup Sheet -->
+    <div id="categories-sheet" class="sheet-backdrop z-high hidden" role="dialog" aria-modal="true" aria-label="Manage categories">
+      <div class="sheet-panel">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <div>
+            <h2 class="sheet-title">Manage Categories</h2>
+            <p class="sheet-subtitle">Add, rename, recolor, reorder, or delete</p>
+          </div>
+          <button id="close-categories-btn" type="button" class="sheet-link-btn">Done</button>
+        </div>
+
+        <form id="cat-add-form" class="inline-cat-box" style="margin-top:0; margin-bottom:10px;">
+          <div class="inline-row">
+            <input id="cat-new-name" type="text" required placeholder="New category name" class="compact-input" />
+            <button type="submit" class="compact-btn">Add</button>
+          </div>
+          <div class="inline-row" style="justify-content: space-between;">
+            <span class="sheet-subtitle" style="margin:0;">Header color</span>
+            <div id="cat-new-swatches" class="swatch-row"></div>
+          </div>
+        </form>
+
+        <div id="categories-list" class="sheet-scroll list-stack"></div>
+
+        <div class="backup-footer">
+          <div class="field-label" style="margin:0;">Data Backup</div>
+          <div class="btn-row-2" style="padding-top:0;">
+            <button id="export-btn" type="button" class="btn-secondary">Export JSON</button>
+            <button id="import-btn" type="button" class="btn-secondary">Import JSON</button>
+            <input id="import-file-input" type="file" accept="application/json,.json" class="hidden" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
