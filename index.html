@@ -20,7 +20,13 @@
       <div class="header-top">
         <div class="header-titles">
           <h1 id="screen-title" class="header-title">To Buy</h1>
-          <p id="screen-subtitle" class="header-subtitle">0 items</p>
+          <div class="subtitle-row">
+            <p id="screen-subtitle" class="header-subtitle">0 items</p>
+            <button id="sync-status-btn" type="button" class="sync-pill" aria-label="Cloud Sync">
+              <span class="sync-dot"></span>
+              <span id="sync-status-text">Sync</span>
+            </button>
+          </div>
         </div>
 
         <div class="header-actions">
@@ -244,11 +250,73 @@
         <div id="categories-list" class="sheet-scroll list-stack"></div>
 
         <div class="backup-footer">
-          <div class="field-label" style="margin:0;">Data Backup</div>
+          <div class="field-label" style="margin:0;">Sync &amp; Backup</div>
+          <button id="open-sync-from-manage" type="button" class="btn-secondary">Cloud Sync (GitHub Gist)</button>
           <div class="btn-row-2" style="padding-top:0;">
             <button id="export-btn" type="button" class="btn-secondary">Export JSON</button>
             <button id="import-btn" type="button" class="btn-secondary">Import JSON</button>
             <input id="import-file-input" type="file" accept="application/json,.json" class="hidden" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5. Cloud Sync (Private GitHub Gist) Sheet -->
+    <div id="sync-sheet" class="sheet-backdrop z-top hidden" role="dialog" aria-modal="true" aria-label="Cloud Sync">
+      <div class="sheet-panel">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <div>
+            <h2 class="sheet-title">Cloud Sync</h2>
+            <p class="sheet-subtitle">Automatic sync via Private GitHub Gist</p>
+          </div>
+          <button id="close-sync-btn" type="button" class="sheet-link-btn">Done</button>
+        </div>
+
+        <div class="sheet-scroll form-stack">
+          <div id="sync-status-box" class="hint-box"></div>
+
+          <form id="sync-form" class="form-stack">
+            <div>
+              <div class="field-label-row">
+                <label for="sync-token" class="field-label">GitHub Personal Access Token</label>
+                <button id="toggle-token-vis" type="button" class="sheet-link-btn">Show</button>
+              </div>
+              <input
+                id="sync-token"
+                type="password"
+                placeholder="ghp_..."
+                autocomplete="off"
+                spellcheck="false"
+                class="field-input"
+              />
+            </div>
+
+            <div>
+              <label for="sync-gist-id" class="field-label">Gist ID (optional)</label>
+              <input
+                id="sync-gist-id"
+                type="text"
+                placeholder="Auto-found or created on first sync"
+                autocomplete="off"
+                spellcheck="false"
+                class="field-input"
+              />
+            </div>
+
+            <div id="sync-feedback" class="sync-feedback hidden"></div>
+
+            <button id="sync-connect-btn" type="submit" class="btn-primary">Connect &amp; Sync</button>
+            <button id="sync-disconnect-btn" type="button" class="btn-danger hidden">Disconnect This Device</button>
+          </form>
+
+          <div class="sync-guide">
+            <div class="sync-guide-title">1-Minute Setup (Once per Device)</div>
+            <ol class="sync-guide-list">
+              <li>On GitHub, go to <strong>Settings → Developer settings → Personal access tokens → Tokens (classic)</strong>.</li>
+              <li>Click <strong>Generate new token (classic)</strong>, tick <strong>only <code>gist</code></strong>, and copy the token.</li>
+              <li>Paste the token on your <strong>first device</strong> (e.g. iPhone) and tap <strong>Connect &amp; Sync</strong>, then paste the same token on your <strong>other device</strong> (it will auto-find your private Gist).</li>
+            </ol>
           </div>
         </div>
       </div>

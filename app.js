@@ -1,4 +1,8 @@
 const STORAGE_KEY = "things_to_buy_v1";
+const SYNC_STORAGE_KEY = "things_to_buy_sync_v1";
+const SYNC_FILENAME = "things-to-buy-data.json";
+const SYNC_DESCRIPTION = "Things to Buy App — Private Sync Data";
+const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const CATEGORY_COLORS = {
   blue: "--cat-blue",
@@ -34,11 +38,84 @@ function todayISO() {
   return `${y}-${m}-${d}`;
 }
 
+function nowISO() {
+  return new Date().toISOString();
+}
+
 function makeId(prefix) {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function pruneTombstones(map, referenceMs = Date.now()) {
+  const out = {};
+  if (!map || typeof map !== "object") return out;
+  Object.keys(map).forEach((key) => {
+    const ts = map[key];
+    if (typeof ts !== "string") return;
+    const ms = Date.parse(ts);
+    if (!Number.isNaN(ms) && referenceMs - ms <= TOMBSTONE_TTL_MS) {
+      out[key] = ts;
+    }
+  });
+  return out;
+}
+
+function normalizePayload(raw, fallbackTime) {
+  const defaultTs = fallbackTime || nowISO();
+  const categoriesUpdatedAt = typeof raw?.categoriesUpdatedAt === "string" ? raw.categoriesUpdatedAt : (raw?.updatedAt || null);
+  const updatedAt = typeof raw?.updatedAt === "string" ? raw.updatedAt : null;
+
+  const categories = Array.isArray(raw?.categories)
+    ? raw.categories
+        .filter((c) => c && typeof c.id === "string" && typeof c.name === "string")
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          color: CATEGORY_COLORS[c.color] ? c.color : "blue",
+          updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : (categoriesUpdatedAt || defaultTs)
+        }))
+    : [];
+
+  const validCatIds = new Set(categories.map((c) => c.id));
+  const fallbackCatId = categories[0]?.id || DEFAULT_CATEGORIES[0].id;
+
+  const items = Array.isArray(raw?.items)
+    ? raw.items
+        .filter((i) => i && typeof i.id === "string" && typeof i.name === "string" && !i.id.startsWith("sample-"))
+        .map((i) => ({
+          id: i.id,
+          name: i.name,
+          categoryId: validCatIds.has(i.categoryId) ? i.categoryId : fallbackCatId,
+          isRecurring: Boolean(i.isRecurring),
+          needsBuying: Boolean(i.needsBuying),
+          note: typeof i.note === "string" ? i.note : "",
+          updatedAt: typeof i.updatedAt === "string" ? i.updatedAt : (updatedAt || defaultTs),
+          history: Array.isArray(i.history)
+            ? i.history
+                .filter((h) => h && typeof h.date === "string")
+                .map((h) => ({
+                  id: typeof h.id === "string" ? h.id : makeId("h"),
+                  date: h.date,
+                  note: typeof h.note === "string" ? h.note : ""
+                }))
+                .sort((a, b) => b.date.localeCompare(a.date))
+            : []
+        }))
+    : [];
+
+  return {
+    version: 1,
+    updatedAt,
+    categoriesUpdatedAt,
+    categories,
+    items,
+    deletedItemIds: pruneTombstones(raw?.deletedItemIds),
+    deletedCategoryIds: pruneTombstones(raw?.deletedCategoryIds),
+    deletedHistoryIds: pruneTombstones(raw?.deletedHistoryIds)
+  };
 }
 
 function loadPersistedData() {
@@ -49,46 +126,35 @@ function loadPersistedData() {
     if (!parsed || !Array.isArray(parsed.categories) || !Array.isArray(parsed.items)) {
       return null;
     }
-    const categories = parsed.categories
-      .filter((c) => c && typeof c.id === "string" && typeof c.name === "string")
-      .map((c) => ({
-        id: c.id,
-        name: c.name,
-        color: CATEGORY_COLORS[c.color] ? c.color : "blue"
-      }));
-
-    if (!categories.length) return null;
-    const validCatIds = new Set(categories.map((c) => c.id));
-    const fallbackCatId = categories[0].id;
-
-    const items = parsed.items
-      .filter((i) => i && typeof i.id === "string" && typeof i.name === "string" && !i.id.startsWith("sample-"))
-      .map((i) => ({
-        id: i.id,
-        name: i.name,
-        categoryId: validCatIds.has(i.categoryId) ? i.categoryId : fallbackCatId,
-        isRecurring: Boolean(i.isRecurring),
-        needsBuying: Boolean(i.needsBuying),
-        note: typeof i.note === "string" ? i.note : "",
-        history: Array.isArray(i.history)
-          ? i.history
-              .filter((h) => h && typeof h.date === "string")
-              .map((h) => ({
-                id: typeof h.id === "string" ? h.id : makeId("h"),
-                date: h.date,
-                note: typeof h.note === "string" ? h.note : ""
-              }))
-              .sort((a, b) => b.date.localeCompare(a.date))
-          : []
-      }));
-
-    return { categories, items };
+    const migrationTs = nowISO();
+    const normalized = normalizePayload(parsed, migrationTs);
+    if (!normalized.categories.length) return null;
+    if (!normalized.updatedAt) normalized.updatedAt = migrationTs;
+    if (!normalized.categoriesUpdatedAt) normalized.categoriesUpdatedAt = migrationTs;
+    return normalized;
   } catch {
     return null;
   }
 }
 
+function loadSyncConfig() {
+  try {
+    const raw = localStorage.getItem(SYNC_STORAGE_KEY);
+    if (!raw) return { token: "", gistId: "", lastSyncedAt: null, dirty: false };
+    const parsed = JSON.parse(raw);
+    return {
+      token: typeof parsed.token === "string" ? parsed.token : "",
+      gistId: typeof parsed.gistId === "string" ? parsed.gistId : "",
+      lastSyncedAt: typeof parsed.lastSyncedAt === "string" ? parsed.lastSyncedAt : null,
+      dirty: Boolean(parsed.dirty)
+    };
+  } catch {
+    return { token: "", gistId: "", lastSyncedAt: null, dirty: false };
+  }
+}
+
 const persisted = loadPersistedData();
+const persistedSync = loadSyncConfig();
 
 const state = {
   tab: "to-buy",
@@ -97,6 +163,11 @@ const state = {
   searchQuery: "",
   categories: persisted ? persisted.categories : structuredClone(DEFAULT_CATEGORIES),
   items: persisted ? persisted.items : [],
+  updatedAt: persisted ? persisted.updatedAt : null,
+  categoriesUpdatedAt: persisted ? persisted.categoriesUpdatedAt : null,
+  deletedItemIds: persisted ? persisted.deletedItemIds : {},
+  deletedCategoryIds: persisted ? persisted.deletedCategoryIds : {},
+  deletedHistoryIds: persisted ? persisted.deletedHistoryIds : {},
   collapsed: { "to-buy": {}, "all-items": {} },
   selectedItemId: null,
   detailEditing: false,
@@ -110,21 +181,70 @@ const state = {
   newCategoryColor: "blue",
   inlineCategoryColor: "blue",
   undoSnapshot: null,
-  undoTimer: null
+  undoTimer: null,
+  sync: {
+    token: persistedSync.token,
+    gistId: persistedSync.gistId,
+    lastSyncedAt: persistedSync.lastSyncedAt,
+    dirty: persistedSync.dirty,
+    status: persistedSync.token ? (typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "idle") : "unconfigured",
+    error: "",
+    inFlight: false,
+    rerunRequested: false,
+    lastAttemptAt: 0,
+    pushTimer: null
+  }
 };
 
-function saveData() {
+function saveSyncConfig() {
   try {
     localStorage.setItem(
-      STORAGE_KEY,
+      SYNC_STORAGE_KEY,
       JSON.stringify({
-        version: 1,
-        categories: state.categories,
-        items: state.items
+        token: state.sync.token,
+        gistId: state.sync.gistId,
+        lastSyncedAt: state.sync.lastSyncedAt,
+        dirty: state.sync.dirty
       })
     );
   } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function buildDataPayload() {
+  return {
+    version: 1,
+    updatedAt: state.updatedAt || nowISO(),
+    categoriesUpdatedAt: state.categoriesUpdatedAt || state.updatedAt || nowISO(),
+    categories: state.categories,
+    items: state.items,
+    deletedItemIds: pruneTombstones(state.deletedItemIds),
+    deletedCategoryIds: pruneTombstones(state.deletedCategoryIds),
+    deletedHistoryIds: pruneTombstones(state.deletedHistoryIds)
+  };
+}
+
+function writeLocalDataOnly() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(buildDataPayload()));
+  } catch {
     // Ignore storage quota errors silently
+  }
+}
+
+function saveData({ markCategoriesChanged = false, skipSync = false } = {}) {
+  const ts = nowISO();
+  state.updatedAt = ts;
+  if (markCategoriesChanged || !state.categoriesUpdatedAt) {
+    state.categoriesUpdatedAt = ts;
+  }
+  writeLocalDataOnly();
+
+  if (!skipSync && state.sync.token) {
+    state.sync.dirty = true;
+    saveSyncConfig();
+    schedulePush();
   }
 }
 
@@ -264,6 +384,40 @@ function populateCategorySelect(selectId, selectedId) {
   }
 }
 
+function renderSyncUI() {
+  const pill = document.getElementById("sync-status-btn");
+  const text = document.getElementById("sync-status-text");
+  if (!pill || !text) return;
+
+  pill.classList.remove("is-synced", "is-syncing", "is-error");
+
+  const s = state.sync;
+  if (!s.token) {
+    text.textContent = "Sync";
+  } else if (s.inFlight || s.status === "syncing") {
+    pill.classList.add("is-syncing");
+    text.textContent = "Syncing…";
+  } else if (typeof navigator !== "undefined" && !navigator.onLine) {
+    text.textContent = s.dirty ? "Offline · Pending" : "Offline";
+  } else if (s.status === "error") {
+    pill.classList.add("is-error");
+    text.textContent = "Sync Error";
+  } else if (s.dirty) {
+    pill.classList.add("is-syncing");
+    text.textContent = "Pending…";
+  } else if (s.lastSyncedAt) {
+    pill.classList.add("is-synced");
+    text.textContent = "Synced";
+  } else {
+    text.textContent = "Sync";
+  }
+
+  const sheet = document.getElementById("sync-sheet");
+  if (sheet && !sheet.classList.contains("hidden")) {
+    renderSyncSheetDetails();
+  }
+}
+
 function renderHeaderAndTabs() {
   const toBuyCount = state.items.filter((i) => i.needsBuying).length;
   const badge = document.getElementById("to-buy-badge");
@@ -288,6 +442,8 @@ function renderHeaderAndTabs() {
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === state.tab);
   });
+
+  renderSyncUI();
 }
 
 function renderCategoryBar() {
@@ -747,9 +903,12 @@ function undoLastAction() {
   if (!state.undoSnapshot) return;
   state.categories = state.undoSnapshot.categories;
   state.items = state.undoSnapshot.items;
+  state.deletedItemIds = state.undoSnapshot.deletedItemIds || {};
+  state.deletedCategoryIds = state.undoSnapshot.deletedCategoryIds || {};
+  state.deletedHistoryIds = state.undoSnapshot.deletedHistoryIds || {};
   state.undoSnapshot = null;
   document.getElementById("undo-toast").classList.add("hidden");
-  saveData();
+  saveData({ markCategoriesChanged: true });
   if (state.selectedItemId) renderDetailSheet();
   render();
 }
@@ -858,56 +1017,426 @@ function handleImportFile(file) {
         showUndoToast("Invalid backup file", false);
         return;
       }
+      const ts = nowISO();
       state.undoSnapshot = {
         categories: structuredClone(state.categories),
-        items: structuredClone(state.items)
+        items: structuredClone(state.items),
+        deletedItemIds: structuredClone(state.deletedItemIds),
+        deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+        deletedHistoryIds: structuredClone(state.deletedHistoryIds)
       };
-      const categories = parsed.categories
-        .filter((c) => c && typeof c.id === "string" && typeof c.name === "string")
-        .map((c) => ({
-          id: c.id,
-          name: c.name,
-          color: CATEGORY_COLORS[c.color] ? c.color : "blue"
-        }));
-      if (!categories.length) {
+      const normalized = normalizePayload(
+        {
+          categories: parsed.categories,
+          items: parsed.items,
+          updatedAt: ts,
+          categoriesUpdatedAt: ts
+        },
+        ts
+      );
+      if (!normalized.categories.length) {
         showUndoToast("No valid categories in backup", false);
         return;
       }
-      const validIds = new Set(categories.map((c) => c.id));
-      const fallback = categories[0].id;
-      const items = parsed.items
-        .filter((i) => i && typeof i.id === "string" && typeof i.name === "string")
-        .map((i) => ({
-          id: i.id,
-          name: i.name,
-          categoryId: validIds.has(i.categoryId) ? i.categoryId : fallback,
-          isRecurring: Boolean(i.isRecurring),
-          needsBuying: Boolean(i.needsBuying),
-          note: typeof i.note === "string" ? i.note : "",
-          history: Array.isArray(i.history)
-            ? i.history
-                .filter((h) => h && typeof h.date === "string")
-                .map((h) => ({
-                  id: typeof h.id === "string" ? h.id : makeId("h"),
-                  date: h.date,
-                  note: typeof h.note === "string" ? h.note : ""
-                }))
-                .sort((a, b) => b.date.localeCompare(a.date))
-            : []
-        }));
 
-      state.categories = categories;
-      state.items = items;
+      state.categories = normalized.categories;
+      state.items = normalized.items;
+      state.deletedItemIds = {};
+      state.deletedCategoryIds = {};
+      state.deletedHistoryIds = {};
       state.category = "all";
-      saveData();
+      saveData({ markCategoriesChanged: true });
       renderCategoriesSheet();
       render();
-      showUndoToast(`Imported ${items.length} items`);
+      showUndoToast(`Imported ${normalized.items.length} items`);
     } catch {
       showUndoToast("Could not read JSON file", false);
     }
   };
   reader.readAsText(file);
+}
+
+// ==========================================
+// Private GitHub Gist Sync + Merge Engine
+// ==========================================
+
+function mergeTombstoneMaps(a, b) {
+  const merged = {};
+  [a, b].forEach((src) => {
+    if (!src || typeof src !== "object") return;
+    Object.keys(src).forEach((key) => {
+      const ts = src[key];
+      if (typeof ts !== "string") return;
+      if (!merged[key] || ts > merged[key]) {
+        merged[key] = ts;
+      }
+    });
+  });
+  return pruneTombstones(merged);
+}
+
+function mergeAppData(localRaw, remoteRaw) {
+  const local = normalizePayload(localRaw);
+  const remote = normalizePayload(remoteRaw);
+
+  const localUntouched = !local.updatedAt && !local.categoriesUpdatedAt && local.items.length === 0;
+  const remoteHasData = Boolean(remote.updatedAt || remote.categoriesUpdatedAt || remote.items.length > 0);
+  if (localUntouched && remoteHasData) {
+    return remote;
+  }
+
+  const remoteUntouched = !remote.updatedAt && !remote.categoriesUpdatedAt && remote.items.length === 0;
+  if (remoteUntouched) {
+    return local;
+  }
+
+  const deletedItemIds = mergeTombstoneMaps(local.deletedItemIds, remote.deletedItemIds);
+  const deletedCategoryIds = mergeTombstoneMaps(local.deletedCategoryIds, remote.deletedCategoryIds);
+  const deletedHistoryIds = mergeTombstoneMaps(local.deletedHistoryIds, remote.deletedHistoryIds);
+
+  const localCatsTime = local.categoriesUpdatedAt || "";
+  const remoteCatsTime = remote.categoriesUpdatedAt || "";
+  const remoteCatsNewer = remoteCatsTime > localCatsTime;
+  const primaryCats = remoteCatsNewer ? remote.categories : local.categories;
+  const secondaryCats = remoteCatsNewer ? local.categories : remote.categories;
+
+  const seenCatIds = new Set();
+  const mergedCategories = [];
+
+  [...primaryCats, ...secondaryCats].forEach((cat) => {
+    if (!cat || seenCatIds.has(cat.id)) return;
+    const delAt = deletedCategoryIds[cat.id] || "";
+    const catTs = cat.updatedAt || "";
+    if (delAt && delAt >= catTs) return;
+    seenCatIds.add(cat.id);
+    mergedCategories.push({ ...cat });
+  });
+
+  if (!mergedCategories.length) {
+    mergedCategories.push({ ...DEFAULT_CATEGORIES[0], updatedAt: nowISO() });
+  }
+
+  const validCatIds = new Set(mergedCategories.map((c) => c.id));
+  const fallbackCatId = mergedCategories[0].id;
+
+  const localItemMap = new Map(local.items.map((i) => [i.id, i]));
+  const remoteItemMap = new Map(remote.items.map((i) => [i.id, i]));
+  const allItemIds = new Set([...localItemMap.keys(), ...remoteItemMap.keys()]);
+  const mergedItems = [];
+
+  allItemIds.forEach((id) => {
+    const lItem = localItemMap.get(id);
+    const rItem = remoteItemMap.get(id);
+    const lTime = lItem ? (lItem.updatedAt || local.updatedAt || "") : "";
+    const rTime = rItem ? (rItem.updatedAt || remote.updatedAt || "") : "";
+    const newestTime = lTime > rTime ? lTime : rTime;
+    const delAt = deletedItemIds[id] || "";
+
+    if (delAt && delAt >= newestTime) return;
+
+    const winner = rTime > lTime ? rItem : lItem;
+    const historyMap = new Map();
+    [lItem, rItem].forEach((side) => {
+      if (!side || !Array.isArray(side.history)) return;
+      side.history.forEach((entry) => {
+        if (!entry || !entry.id || deletedHistoryIds[entry.id]) return;
+        if (!historyMap.has(entry.id)) {
+          historyMap.set(entry.id, { id: entry.id, date: entry.date, note: entry.note || "" });
+        }
+      });
+    });
+
+    const history = Array.from(historyMap.values()).sort(
+      (a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)
+    );
+
+    mergedItems.push({
+      id: winner.id,
+      name: winner.name,
+      categoryId: validCatIds.has(winner.categoryId) ? winner.categoryId : fallbackCatId,
+      isRecurring: Boolean(winner.isRecurring),
+      needsBuying: Boolean(winner.needsBuying),
+      note: winner.note || "",
+      updatedAt: newestTime || nowISO(),
+      history
+    });
+  });
+
+  const updatedAt = [local.updatedAt, remote.updatedAt].filter(Boolean).sort().pop() || nowISO();
+  const categoriesUpdatedAt =
+    [local.categoriesUpdatedAt, remote.categoriesUpdatedAt].filter(Boolean).sort().pop() || updatedAt;
+
+  return {
+    version: 1,
+    updatedAt,
+    categoriesUpdatedAt,
+    categories: mergedCategories,
+    items: mergedItems,
+    deletedItemIds,
+    deletedCategoryIds,
+    deletedHistoryIds
+  };
+}
+
+function canonicalPayloadString(payload) {
+  return JSON.stringify({
+    categories: payload.categories,
+    items: [...payload.items].sort((a, b) => a.id.localeCompare(b.id)),
+    deletedItemIds: payload.deletedItemIds,
+    deletedCategoryIds: payload.deletedCategoryIds,
+    deletedHistoryIds: payload.deletedHistoryIds
+  });
+}
+
+async function githubFetch(path, token, options = {}) {
+  const res = await fetch(`https://api.github.com${path}`, {
+    ...options,
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...(options.headers || {})
+    }
+  });
+
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const errJson = await res.json();
+      detail = errJson && errJson.message ? errJson.message : "";
+    } catch {
+      // Ignore parse errors
+    }
+    const err = new Error(detail || `GitHub API error (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+
+  return res.json();
+}
+
+async function findExistingSyncGist(token) {
+  const gists = await githubFetch("/gists?per_page=50", token);
+  const match = gists.find((g) => g && g.files && g.files[SYNC_FILENAME]);
+  return match ? match.id : null;
+}
+
+async function fetchGistData(token, gistId) {
+  const gist = await githubFetch(`/gists/${encodeURIComponent(gistId)}`, token);
+  const file = gist && gist.files ? gist.files[SYNC_FILENAME] : null;
+  if (!file) {
+    return null;
+  }
+  let rawContent = file.content;
+  if (file.truncated && file.raw_url) {
+    const rawRes = await fetch(file.raw_url);
+    if (!rawRes.ok) {
+      throw new Error(`Failed to fetch Gist content (${rawRes.status})`);
+    }
+    rawContent = await rawRes.text();
+  }
+  return JSON.parse(rawContent);
+}
+
+async function createSyncGist(token, payload) {
+  const created = await githubFetch("/gists", token, {
+    method: "POST",
+    body: JSON.stringify({
+      description: SYNC_DESCRIPTION,
+      public: false,
+      files: {
+        [SYNC_FILENAME]: {
+          content: JSON.stringify(payload, null, 2)
+        }
+      }
+    })
+  });
+  return created.id;
+}
+
+async function updateSyncGist(token, gistId, payload) {
+  await githubFetch(`/gists/${encodeURIComponent(gistId)}`, token, {
+    method: "PATCH",
+    body: JSON.stringify({
+      files: {
+        [SYNC_FILENAME]: {
+          content: JSON.stringify(payload, null, 2)
+        }
+      }
+    })
+  });
+}
+
+function schedulePush() {
+  clearTimeout(state.sync.pushTimer);
+  state.sync.pushTimer = setTimeout(() => {
+    syncNow({ silent: true });
+  }, 1200);
+}
+
+function formatSyncError(err) {
+  if (err && (err.status === 401 || err.status === 403)) {
+    return "Invalid or expired GitHub token, or missing 'gist' permission.";
+  }
+  if (err && err.status === 404) {
+    return "Gist not found (404). Clear Gist ID to auto-find or create a new one.";
+  }
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return "You appear to be offline. Changes will sync when back online.";
+  }
+  return err && err.message ? err.message : "Sync failed. Please check your connection.";
+}
+
+async function syncNow({ silent = false, forcePush = false } = {}) {
+  const s = state.sync;
+  if (!s.token) return false;
+
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    s.status = "offline";
+    renderSyncUI();
+    return false;
+  }
+
+  if (s.inFlight) {
+    s.rerunRequested = true;
+    return false;
+  }
+
+  s.inFlight = true;
+  s.rerunRequested = false;
+  s.status = "syncing";
+  s.error = "";
+  s.lastAttemptAt = Date.now();
+  renderSyncUI();
+
+  try {
+    let gistId = s.gistId.trim();
+    if (!gistId) {
+      gistId = (await findExistingSyncGist(s.token)) || "";
+    }
+
+    if (!gistId) {
+      const payload = buildDataPayload();
+      gistId = await createSyncGist(s.token, payload);
+      s.gistId = gistId;
+      state.updatedAt = payload.updatedAt;
+      state.categoriesUpdatedAt = payload.categoriesUpdatedAt;
+      writeLocalDataOnly();
+    } else {
+      s.gistId = gistId;
+      const remoteRaw = await fetchGistData(s.token, gistId);
+      if (!remoteRaw) {
+        await updateSyncGist(s.token, gistId, buildDataPayload());
+      } else {
+        const localPayload = {
+          version: 1,
+          updatedAt: state.updatedAt,
+          categoriesUpdatedAt: state.categoriesUpdatedAt,
+          categories: state.categories,
+          items: state.items,
+          deletedItemIds: state.deletedItemIds,
+          deletedCategoryIds: state.deletedCategoryIds,
+          deletedHistoryIds: state.deletedHistoryIds
+        };
+        const merged = mergeAppData(localPayload, remoteRaw);
+        const remoteNorm = normalizePayload(remoteRaw);
+
+        state.categories = merged.categories;
+        state.items = merged.items;
+        state.updatedAt = merged.updatedAt;
+        state.categoriesUpdatedAt = merged.categoriesUpdatedAt;
+        state.deletedItemIds = merged.deletedItemIds;
+        state.deletedCategoryIds = merged.deletedCategoryIds;
+        state.deletedHistoryIds = merged.deletedHistoryIds;
+        if (state.category !== "all" && !state.categories.some((c) => c.id === state.category)) {
+          state.category = "all";
+        }
+        writeLocalDataOnly();
+
+        if (forcePush || s.dirty || canonicalPayloadString(merged) !== canonicalPayloadString(remoteNorm)) {
+          await updateSyncGist(s.token, gistId, merged);
+        }
+      }
+    }
+
+    s.dirty = false;
+    s.status = "synced";
+    s.error = "";
+    s.lastSyncedAt = nowISO();
+    saveSyncConfig();
+    render();
+    if (state.selectedItemId) renderDetailSheet();
+    const catSheet = document.getElementById("categories-sheet");
+    if (catSheet && !catSheet.classList.contains("hidden")) renderCategoriesSheet();
+    if (!silent) showUndoToast("Synced with GitHub Gist", false);
+    return true;
+  } catch (err) {
+    s.status = "error";
+    s.error = formatSyncError(err);
+    saveSyncConfig();
+    renderSyncUI();
+    if (!silent) showUndoToast(s.error, false);
+    return false;
+  } finally {
+    s.inFlight = false;
+    renderSyncUI();
+    if (s.rerunRequested) {
+      s.rerunRequested = false;
+      syncNow({ silent: true });
+    }
+  }
+}
+
+function setSyncFeedback(msg, kind = "") {
+  const box = document.getElementById("sync-feedback");
+  if (!box) return;
+  box.textContent = msg;
+  box.className = `sync-feedback ${kind ? `is-${kind}` : ""}`;
+  box.classList.toggle("hidden", !msg);
+}
+
+function renderSyncSheetDetails() {
+  const s = state.sync;
+  const statusBox = document.getElementById("sync-status-box");
+  const connectBtn = document.getElementById("sync-connect-btn");
+  const disconnectBtn = document.getElementById("sync-disconnect-btn");
+  if (!statusBox || !connectBtn || !disconnectBtn) return;
+
+  if (!s.token) {
+    statusBox.textContent = "Not connected. Data is currently stored on this device only.";
+    connectBtn.textContent = "Connect & Sync";
+    disconnectBtn.classList.add("hidden");
+  } else {
+    const lastText = s.lastSyncedAt
+      ? `Last synced: ${new Date(s.lastSyncedAt).toLocaleString()}`
+      : "Connected · Not synced yet";
+    const gistText = s.gistId ? ` · Gist: ${s.gistId.slice(0, 8)}…` : "";
+    statusBox.textContent = `${lastText}${gistText}`;
+    connectBtn.textContent = s.inFlight ? "Syncing…" : "Save & Sync Now";
+    disconnectBtn.classList.remove("hidden");
+  }
+
+  connectBtn.disabled = s.inFlight;
+  if (s.error) {
+    setSyncFeedback(s.error, "error");
+  }
+}
+
+function openSyncSheet() {
+  const s = state.sync;
+  const tokenInput = document.getElementById("sync-token");
+  tokenInput.value = s.token || "";
+  tokenInput.type = "password";
+  document.getElementById("toggle-token-vis").textContent = "Show";
+  document.getElementById("sync-gist-id").value = s.gistId || "";
+  setSyncFeedback(s.error || "", s.error ? "error" : "");
+  document.getElementById("sync-sheet").classList.remove("hidden");
+  renderSyncSheetDetails();
+}
+
+function closeSyncSheet() {
+  document.getElementById("sync-sheet").classList.add("hidden");
 }
 
 // Event Delegation & Bindings
@@ -971,6 +1500,7 @@ document.getElementById("app-body").addEventListener("click", (e) => {
     const item = state.items.find((i) => i.id === toggleNeedBtn.dataset.toggleNeed);
     if (item) {
       item.needsBuying = !item.needsBuying;
+      item.updatedAt = nowISO();
       saveData();
       render();
     }
@@ -1037,11 +1567,16 @@ document.getElementById("detail-content").addEventListener("click", (e) => {
     return;
   }
   if (e.target.closest("#detail-delete-confirm")) {
+    const ts = nowISO();
     state.undoSnapshot = {
       categories: structuredClone(state.categories),
-      items: structuredClone(state.items)
+      items: structuredClone(state.items),
+      deletedItemIds: structuredClone(state.deletedItemIds),
+      deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+      deletedHistoryIds: structuredClone(state.deletedHistoryIds)
     };
     const deletedName = item.name;
+    state.deletedItemIds[item.id] = ts;
     state.items = state.items.filter((i) => i.id !== item.id);
     saveData();
     closeDetail();
@@ -1051,6 +1586,7 @@ document.getElementById("detail-content").addEventListener("click", (e) => {
   }
   if (e.target.closest("#detail-toggle-need")) {
     item.needsBuying = !item.needsBuying;
+    item.updatedAt = nowISO();
     saveData();
     renderDetailSheet();
     render();
@@ -1062,12 +1598,18 @@ document.getElementById("detail-content").addEventListener("click", (e) => {
   }
   const delHistBtn = e.target.closest("[data-delete-history]");
   if (delHistBtn) {
+    const ts = nowISO();
     state.undoSnapshot = {
       categories: structuredClone(state.categories),
-      items: structuredClone(state.items)
+      items: structuredClone(state.items),
+      deletedItemIds: structuredClone(state.deletedItemIds),
+      deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+      deletedHistoryIds: structuredClone(state.deletedHistoryIds)
     };
     const entryId = delHistBtn.dataset.deleteHistory;
+    state.deletedHistoryIds[entryId] = ts;
     item.history = item.history.filter((h) => h.id !== entryId);
+    item.updatedAt = ts;
     saveData();
     renderDetailSheet();
     render();
@@ -1088,6 +1630,7 @@ document.getElementById("detail-content").addEventListener("submit", (e) => {
   item.isRecurring = state.detailEditRecurring;
   if (item.isRecurring) item.needsBuying = true;
   item.note = document.getElementById("edit-item-note").value.trim();
+  item.updatedAt = nowISO();
 
   state.detailEditing = false;
   saveData();
@@ -1120,7 +1663,7 @@ document.getElementById("categories-sheet").addEventListener("click", (e) => {
     if (idx >= 0 && nextIdx >= 0 && nextIdx < state.categories.length) {
       const [moved] = state.categories.splice(idx, 1);
       state.categories.splice(nextIdx, 0, moved);
-      saveData();
+      saveData({ markCategoriesChanged: true });
       renderCategoriesSheet();
       render();
     }
@@ -1157,8 +1700,9 @@ document.getElementById("categories-sheet").addEventListener("click", (e) => {
     if (cat) {
       cat.name = trimmed;
       cat.color = state.editingCategoryColor;
+      cat.updatedAt = nowISO();
       state.editingCategoryId = null;
-      saveData();
+      saveData({ markCategoriesChanged: true });
       renderCategoriesSheet();
       render();
     }
@@ -1171,9 +1715,10 @@ document.getElementById("categories-sheet").addEventListener("click", (e) => {
     if (state.categories.length <= 1) return;
     const count = state.items.filter((i) => i.categoryId === catId).length;
     if (count === 0) {
+      state.deletedCategoryIds[catId] = nowISO();
       state.categories = state.categories.filter((c) => c.id !== catId);
       if (state.category === catId) state.category = "all";
-      saveData();
+      saveData({ markCategoriesChanged: true });
       renderCategoriesSheet();
       render();
     } else {
@@ -1194,15 +1739,20 @@ document.getElementById("categories-sheet").addEventListener("click", (e) => {
   if (confirmDelBtn) {
     const catId = confirmDelBtn.dataset.catDelConfirm;
     if (state.categories.length <= 1) return;
+    const ts = nowISO();
     const select = document.getElementById(`cat-reassign-${catId}`);
     const targetId = select ? select.value : state.categories.find((c) => c.id !== catId).id;
     state.items.forEach((item) => {
-      if (item.categoryId === catId) item.categoryId = targetId;
+      if (item.categoryId === catId) {
+        item.categoryId = targetId;
+        item.updatedAt = ts;
+      }
     });
+    state.deletedCategoryIds[catId] = ts;
     state.categories = state.categories.filter((c) => c.id !== catId);
     if (state.category === catId) state.category = "all";
     state.deletingCategoryId = null;
-    saveData();
+    saveData({ markCategoriesChanged: true });
     renderCategoriesSheet();
     render();
   }
@@ -1241,10 +1791,11 @@ document.getElementById("inline-cat-create-btn").addEventListener("click", () =>
   const newCat = {
     id: makeId("cat"),
     name,
-    color: state.inlineCategoryColor
+    color: state.inlineCategoryColor,
+    updatedAt: nowISO()
   };
   state.categories.push(newCat);
-  saveData();
+  saveData({ markCategoriesChanged: true });
   populateCategorySelect("new-category", newCat.id);
   input.value = "";
   document.getElementById("inline-cat-box").classList.add("hidden");
@@ -1259,10 +1810,11 @@ document.getElementById("cat-add-form").addEventListener("submit", (e) => {
   state.categories.push({
     id: makeId("cat"),
     name,
-    color: state.newCategoryColor
+    color: state.newCategoryColor,
+    updatedAt: nowISO()
   });
   input.value = "";
-  saveData();
+  saveData({ markCategoriesChanged: true });
   renderCategoriesSheet();
   render();
 });
@@ -1277,12 +1829,16 @@ document.getElementById("bought-form").addEventListener("submit", (e) => {
 
   state.undoSnapshot = {
     categories: structuredClone(state.categories),
-    items: structuredClone(state.items)
+    items: structuredClone(state.items),
+    deletedItemIds: structuredClone(state.deletedItemIds),
+    deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+    deletedHistoryIds: structuredClone(state.deletedHistoryIds)
   };
   item.history.push({ id: makeId("h"), date, note });
   item.history.sort((a, b) => b.date.localeCompare(a.date));
   item.note = note;
   item.needsBuying = item.isRecurring ? true : false;
+  item.updatedAt = nowISO();
 
   saveData();
   closeBoughtSheet();
@@ -1305,6 +1861,7 @@ document.getElementById("add-form").addEventListener("submit", (e) => {
     isRecurring: state.addRecurring,
     needsBuying: true,
     note,
+    updatedAt: nowISO(),
     history: []
   });
 
@@ -1325,14 +1882,86 @@ document.getElementById("import-file-input").addEventListener("change", (e) => {
   e.target.value = "";
 });
 
-["detail-sheet", "categories-sheet", "bought-sheet", "add-sheet"].forEach((sheetId) => {
+document.getElementById("sync-status-btn").addEventListener("click", openSyncSheet);
+document.getElementById("open-sync-from-manage").addEventListener("click", openSyncSheet);
+document.getElementById("close-sync-btn").addEventListener("click", closeSyncSheet);
+
+document.getElementById("toggle-token-vis").addEventListener("click", () => {
+  const input = document.getElementById("sync-token");
+  const btn = document.getElementById("toggle-token-vis");
+  const showing = input.type === "text";
+  input.type = showing ? "password" : "text";
+  btn.textContent = showing ? "Show" : "Hide";
+});
+
+document.getElementById("sync-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const token = document.getElementById("sync-token").value.trim();
+  const gistId = document.getElementById("sync-gist-id").value.trim();
+  if (!token) {
+    setSyncFeedback("Please paste your GitHub Personal Access Token.", "error");
+    return;
+  }
+
+  state.sync.token = token;
+  state.sync.gistId = gistId;
+  state.sync.error = "";
+  saveSyncConfig();
+  setSyncFeedback("Connecting & syncing…");
+  renderSyncSheetDetails();
+
+  const ok = await syncNow({ silent: true, forcePush: false });
+  if (ok) {
+    document.getElementById("sync-gist-id").value = state.sync.gistId;
+    setSyncFeedback("Synced! Your data is backed up in your private GitHub Gist.", "ok");
+    renderSyncSheetDetails();
+  } else {
+    renderSyncSheetDetails();
+  }
+});
+
+document.getElementById("sync-disconnect-btn").addEventListener("click", () => {
+  clearTimeout(state.sync.pushTimer);
+  state.sync.token = "";
+  state.sync.gistId = "";
+  state.sync.lastSyncedAt = null;
+  state.sync.dirty = false;
+  state.sync.status = "unconfigured";
+  state.sync.error = "";
+  saveSyncConfig();
+  document.getElementById("sync-token").value = "";
+  document.getElementById("sync-gist-id").value = "";
+  setSyncFeedback("Disconnected from this device. Your local items were kept.", "");
+  renderSyncSheetDetails();
+  renderSyncUI();
+});
+
+["detail-sheet", "categories-sheet", "bought-sheet", "add-sheet", "sync-sheet"].forEach((sheetId) => {
   document.getElementById(sheetId).addEventListener("click", (e) => {
     if (e.target.id !== sheetId) return;
     if (sheetId === "detail-sheet") closeDetail();
     if (sheetId === "categories-sheet") closeCategoriesSheet();
     if (sheetId === "bought-sheet") closeBoughtSheet();
     if (sheetId === "add-sheet") closeAddSheet();
+    if (sheetId === "sync-sheet") closeSyncSheet();
   });
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && state.sync.token) {
+    if (Date.now() - state.sync.lastAttemptAt > 10000) {
+      syncNow({ silent: true });
+    }
+  }
+});
+
+window.addEventListener("online", () => {
+  renderSyncUI();
+  if (state.sync.token) syncNow({ silent: true });
+});
+
+window.addEventListener("offline", () => {
+  renderSyncUI();
 });
 
 if ("serviceWorker" in navigator) {
@@ -1342,3 +1971,6 @@ if ("serviceWorker" in navigator) {
 }
 
 render();
+if (state.sync.token) {
+  syncNow({ silent: true });
+}

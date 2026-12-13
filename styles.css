@@ -139,9 +139,65 @@ select {
 }
 
 .header-subtitle {
-  margin: 2px 0 0;
+  margin: 0;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.subtitle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.sync-pill.is-synced {
+  color: var(--success);
+  border-color: rgba(var(--cat-green), 0.35);
+}
+
+.sync-pill.is-synced .sync-dot {
+  background: var(--success);
+}
+
+.sync-pill.is-syncing {
+  color: var(--primary);
+  border-color: rgba(var(--cat-blue), 0.35);
+}
+
+.sync-pill.is-syncing .sync-dot {
+  background: var(--primary);
+}
+
+.sync-pill.is-error {
+  color: var(--danger);
+  border-color: rgba(var(--cat-red), 0.35);
+}
+
+.sync-pill.is-error .sync-dot {
+  background: var(--danger);
 }
 
 .header-actions {
@@ -641,6 +697,10 @@ select {
   z-index: 50;
 }
 
+.sheet-backdrop.z-top {
+  z-index: 60;
+}
+
 .sheet-panel {
   background: var(--surface);
   border-top: 1px solid var(--border);
@@ -989,4 +1049,57 @@ select {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.sync-feedback {
+  padding: 9px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 500;
+  background: rgba(var(--cat-blue), 0.12);
+  border: 1px solid rgba(var(--cat-blue), 0.30);
+  color: var(--text);
+}
+
+.sync-feedback.is-error {
+  background: rgba(var(--cat-red), 0.12);
+  border-color: rgba(var(--cat-red), 0.35);
+  color: var(--danger);
+}
+
+.sync-feedback.is-ok {
+  background: rgba(var(--cat-green), 0.12);
+  border-color: rgba(var(--cat-green), 0.35);
+  color: var(--success);
+}
+
+.sync-guide {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.sync-guide-title {
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+.sync-guide-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sync-guide-list code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text);
 }
