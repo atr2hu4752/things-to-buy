@@ -333,6 +333,42 @@ function relativeDateLabel(iso) {
   return `In ${Math.abs(diff)}d`;
 }
 
+function addMonthsClamped(iso, months) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const targetMonthIndex = y * 12 + (m - 1) + months;
+  const targetY = Math.floor(targetMonthIndex / 12);
+  const targetM = (targetMonthIndex % 12) + 1;
+  const daysInTargetMonth = new Date(Date.UTC(targetY, targetM, 0)).getUTCDate();
+  const clampedD = Math.min(d, daysInTargetMonth);
+  return `${String(targetY).padStart(4, "0")}-${String(targetM).padStart(2, "0")}-${String(clampedD).padStart(2, "0")}`;
+}
+
+function formatElapsedSince(iso, referenceISO = todayISO()) {
+  if (!iso) return "Never bought";
+  const totalDays = diffDays(iso, referenceISO);
+  if (totalDays === 0) return "Today";
+  if (totalDays < 0) return `In ${Math.abs(totalDays)}d`;
+
+  const [y1, m1] = iso.split("-").map(Number);
+  const [y2, m2] = referenceISO.split("-").map(Number);
+  let totalMonths = (y2 - y1) * 12 + (m2 - m1);
+  let anchor = addMonthsClamped(iso, totalMonths);
+  if (anchor > referenceISO) {
+    totalMonths -= 1;
+    anchor = addMonthsClamped(iso, totalMonths);
+  }
+
+  const remDays = diffDays(anchor, referenceISO);
+  const years = Math.floor(totalMonths / 12);
+  const months = totalMonths % 12;
+
+  const parts = [];
+  if (years > 0) parts.push(`${years}y`);
+  if (months > 0) parts.push(`${months}m`);
+  if (remDays > 0) parts.push(`${remDays}d`);
+  return parts.join(" ");
+}
+
 function lastPurchaseDate(item) {
   return item.history.length ? item.history[0].date : null;
 }
@@ -475,7 +511,7 @@ function renderCategoryBar() {
 
 function renderCompactLine2(item) {
   const last = lastPurchaseDate(item);
-  const lastText = last ? `Last: ${formatDate(last)}` : "Never bought";
+  const lastText = last ? formatElapsedSince(last) : "Never bought";
   const noteText = item.note ? ` · ${escapeHTML(item.note)}` : "";
   return `${lastText}${noteText}`;
 }

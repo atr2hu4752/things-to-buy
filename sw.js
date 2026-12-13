@@ -1,4 +1,4 @@
-const CACHE_NAME = "things-to-buy-v3";
+const CACHE_NAME = "things-to-buy-v4";
 const PRECACHE_URLS = [
   "./",
   "./index.html",
