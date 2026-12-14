@@ -1,8 +1,11 @@
 const STORAGE_KEY = "things_to_buy_v1";
 const SYNC_STORAGE_KEY = "things_to_buy_sync_v1";
+const SORT_STORAGE_KEY = "things_to_buy_sort_v1";
 const SYNC_FILENAME = "things-to-buy-data.json";
 const SYNC_DESCRIPTION = "Things to Buy App — Private Sync Data";
 const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SORT_MODES = ["oldest", "name", "newest"];
+const SORT_LABELS = { oldest: "Oldest", name: "A–Z", newest: "Newest" };
 
 const CATEGORY_COLORS = {
   blue: "--cat-blue",
@@ -181,12 +184,30 @@ function loadSyncConfig() {
   }
 }
 
+function loadSortMode() {
+  try {
+    const val = localStorage.getItem(SORT_STORAGE_KEY);
+    return SORT_MODES.includes(val) ? val : "oldest";
+  } catch {
+    return "oldest";
+  }
+}
+
+function saveSortMode() {
+  try {
+    localStorage.setItem(SORT_STORAGE_KEY, state.sortBy);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 const persisted = loadPersistedData();
 const persistedSync = loadSyncConfig();
 
 const state = {
   tab: "to-buy",
   category: "all",
+  sortBy: loadSortMode(),
   allItemsKind: "buy",
   historyKind: "all",
   addKind: "buy",
@@ -463,7 +484,22 @@ function compareByOldestLastAction(a, b) {
   if (!aLast && bLast) return -1;
   if (aLast && !bLast) return 1;
   if (aLast && bLast && aLast !== bLast) return aLast.localeCompare(bLast);
-  return a.name.localeCompare(b.name);
+  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+}
+
+function compareItems(a, b) {
+  if (state.sortBy === "name") {
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  }
+  if (state.sortBy === "newest") {
+    const aLast = lastActionDate(a);
+    const bLast = lastActionDate(b);
+    if (aLast && !bLast) return -1;
+    if (!aLast && bLast) return 1;
+    if (aLast && bLast && aLast !== bLast) return bLast.localeCompare(aLast);
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  }
+  return compareByOldestLastAction(a, b);
 }
 
 function matchesSearch(item, extraNote) {
@@ -576,6 +612,14 @@ function renderHeaderAndTabs() {
     btn.classList.toggle("active", btn.dataset.tab === state.tab);
   });
 
+  const sortBtn = document.getElementById("sort-btn");
+  const sortLabel = document.getElementById("sort-label");
+  if (sortBtn && sortLabel) {
+    sortBtn.classList.toggle("hidden", state.tab === "history");
+    sortBtn.classList.toggle("is-custom", state.sortBy !== "oldest");
+    sortLabel.textContent = SORT_LABELS[state.sortBy] || "Oldest";
+  }
+
   renderSyncUI();
 }
 
@@ -678,7 +722,7 @@ function renderGroupedSections(collapseKey, kind, items, rowRenderer) {
     .map((cat) => {
       const groupItems = items
         .filter((i) => i.categoryId === cat.id)
-        .sort(compareByOldestLastAction);
+        .sort(compareItems);
       if (!groupItems.length) return "";
 
       const collapsed = Boolean(state.collapsed[collapseKey] && state.collapsed[collapseKey][cat.id]);
@@ -746,7 +790,7 @@ function renderActiveListView(kind, collapseKey) {
     .filter((i) => i.needsAction)
     .filter((i) => state.category === "all" || i.categoryId === state.category)
     .filter((i) => matchesSearch(i))
-    .sort(compareByOldestLastAction);
+    .sort(compareItems);
 
   const label = kind === "change" ? "To Change" : "To Buy";
   if (!filtered.length) {
@@ -797,7 +841,7 @@ function renderAllItemsView() {
   const filtered = kindItems
     .filter((i) => state.category === "all" || i.categoryId === state.category)
     .filter((i) => matchesSearch(i))
-    .sort(compareByOldestLastAction);
+    .sort(compareItems);
 
   if (!filtered.length) {
     return `${switcher}
@@ -2203,6 +2247,12 @@ document.getElementById("import-file-input").addEventListener("change", (e) => {
 });
 
 document.getElementById("sync-status-btn").addEventListener("click", openSyncSheet);
+document.getElementById("sort-btn").addEventListener("click", () => {
+  const idx = SORT_MODES.indexOf(state.sortBy);
+  state.sortBy = SORT_MODES[(idx + 1) % SORT_MODES.length];
+  saveSortMode();
+  render();
+});
 document.getElementById("open-sync-from-manage").addEventListener("click", openSyncSheet);
 document.getElementById("close-sync-btn").addEventListener("click", closeSyncSheet);
 

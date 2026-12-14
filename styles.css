@@ -200,6 +200,29 @@ select {
   background: var(--danger);
 }
 
+.sort-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sort-pill:active {
+  transform: scale(0.96);
+}
+
+.sort-pill.is-custom {
+  color: var(--primary);
+  border-color: rgba(var(--cat-blue), 0.4);
+  background: rgba(var(--cat-blue), 0.1);
+}
+
 .header-actions {
   display: flex;
   align-items: center;
