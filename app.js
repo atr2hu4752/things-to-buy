@@ -511,7 +511,7 @@ function renderCategoryBar() {
 
 function renderCompactLine2(item) {
   const last = lastPurchaseDate(item);
-  const lastText = last ? formatElapsedSince(last) : "Never bought";
+  const lastText = last ? `Bought ${formatElapsedSince(last)}` : "Never bought";
   const noteText = item.note ? ` · ${escapeHTML(item.note)}` : "";
   return `${lastText}${noteText}`;
 }
