@@ -30,6 +30,10 @@ const DEFAULT_CATEGORIES = [
   { id: "stationery", name: "文房", color: "purple" }
 ];
 
+const DEFAULT_CHANGE_CATEGORIES = [
+  { id: "to-change", name: "To Change", color: "teal" }
+];
+
 function todayISO() {
   const now = new Date();
   const y = now.getFullYear();
@@ -63,57 +67,81 @@ function pruneTombstones(map, referenceMs = Date.now()) {
   return out;
 }
 
+function normalizeCategoryArray(rawList, fallbackList, updatedAt, fallbackTs) {
+  const source = Array.isArray(rawList) && rawList.length ? rawList : fallbackList;
+  return source
+    .filter((c) => c && typeof c.id === "string" && typeof c.name === "string")
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      color: CATEGORY_COLORS[c.color] ? c.color : "blue",
+      updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : (updatedAt || fallbackTs)
+    }));
+}
+
 function normalizePayload(raw, fallbackTime) {
   const defaultTs = fallbackTime || nowISO();
   const categoriesUpdatedAt = typeof raw?.categoriesUpdatedAt === "string" ? raw.categoriesUpdatedAt : (raw?.updatedAt || null);
+  const changeCategoriesUpdatedAt =
+    typeof raw?.changeCategoriesUpdatedAt === "string" ? raw.changeCategoriesUpdatedAt : null;
   const updatedAt = typeof raw?.updatedAt === "string" ? raw.updatedAt : null;
 
   const categories = Array.isArray(raw?.categories)
-    ? raw.categories
-        .filter((c) => c && typeof c.id === "string" && typeof c.name === "string")
-        .map((c) => ({
-          id: c.id,
-          name: c.name,
-          color: CATEGORY_COLORS[c.color] ? c.color : "blue",
-          updatedAt: typeof c.updatedAt === "string" ? c.updatedAt : (categoriesUpdatedAt || defaultTs)
-        }))
+    ? normalizeCategoryArray(raw.categories, [], categoriesUpdatedAt, defaultTs)
     : [];
 
-  const validCatIds = new Set(categories.map((c) => c.id));
-  const fallbackCatId = categories[0]?.id || DEFAULT_CATEGORIES[0].id;
+  const hasExplicitChangeCats = Array.isArray(raw?.changeCategories) && raw.changeCategories.length > 0;
+  const changeCategories = hasExplicitChangeCats
+    ? normalizeCategoryArray(raw.changeCategories, DEFAULT_CHANGE_CATEGORIES, changeCategoriesUpdatedAt, defaultTs)
+    : DEFAULT_CHANGE_CATEGORIES.map((c) => ({ ...c, updatedAt: changeCategoriesUpdatedAt || null }));
+
+  const validBuyCatIds = new Set(categories.map((c) => c.id));
+  const fallbackBuyCatId = categories[0]?.id || DEFAULT_CATEGORIES[0].id;
+  const validChangeCatIds = new Set(changeCategories.map((c) => c.id));
+  const fallbackChangeCatId = changeCategories[0]?.id || DEFAULT_CHANGE_CATEGORIES[0].id;
 
   const items = Array.isArray(raw?.items)
     ? raw.items
         .filter((i) => i && typeof i.id === "string" && typeof i.name === "string" && !i.id.startsWith("sample-"))
-        .map((i) => ({
-          id: i.id,
-          name: i.name,
-          categoryId: validCatIds.has(i.categoryId) ? i.categoryId : fallbackCatId,
-          isRecurring: Boolean(i.isRecurring),
-          needsBuying: Boolean(i.needsBuying),
-          note: typeof i.note === "string" ? i.note : "",
-          updatedAt: typeof i.updatedAt === "string" ? i.updatedAt : (updatedAt || defaultTs),
-          history: Array.isArray(i.history)
-            ? i.history
-                .filter((h) => h && typeof h.date === "string")
-                .map((h) => ({
-                  id: typeof h.id === "string" ? h.id : makeId("h"),
-                  date: h.date,
-                  note: typeof h.note === "string" ? h.note : ""
-                }))
-                .sort((a, b) => b.date.localeCompare(a.date))
-            : []
-        }))
+        .map((i) => {
+          const kind = i.kind === "change" ? "change" : "buy";
+          const validIds = kind === "change" ? validChangeCatIds : validBuyCatIds;
+          const fallbackId = kind === "change" ? fallbackChangeCatId : fallbackBuyCatId;
+          const needsAction = typeof i.needsAction === "boolean" ? i.needsAction : Boolean(i.needsBuying);
+          return {
+            id: i.id,
+            kind,
+            name: i.name,
+            categoryId: validIds.has(i.categoryId) ? i.categoryId : fallbackId,
+            isRecurring: Boolean(i.isRecurring),
+            needsAction,
+            note: typeof i.note === "string" ? i.note : "",
+            updatedAt: typeof i.updatedAt === "string" ? i.updatedAt : (updatedAt || defaultTs),
+            history: Array.isArray(i.history)
+              ? i.history
+                  .filter((h) => h && typeof h.date === "string")
+                  .map((h) => ({
+                    id: typeof h.id === "string" ? h.id : makeId("h"),
+                    date: h.date,
+                    note: typeof h.note === "string" ? h.note : ""
+                  }))
+                  .sort((a, b) => b.date.localeCompare(a.date))
+              : []
+          };
+        })
     : [];
 
   return {
-    version: 1,
+    version: 2,
     updatedAt,
     categoriesUpdatedAt,
+    changeCategoriesUpdatedAt,
     categories,
+    changeCategories,
     items,
     deletedItemIds: pruneTombstones(raw?.deletedItemIds),
     deletedCategoryIds: pruneTombstones(raw?.deletedCategoryIds),
+    deletedChangeCategoryIds: pruneTombstones(raw?.deletedChangeCategoryIds),
     deletedHistoryIds: pruneTombstones(raw?.deletedHistoryIds)
   };
 }
@@ -159,22 +187,29 @@ const persistedSync = loadSyncConfig();
 const state = {
   tab: "to-buy",
   category: "all",
+  allItemsKind: "buy",
+  historyKind: "all",
+  addKind: "buy",
+  addRecurring: false,
+  manageKind: "buy",
   searchOpen: false,
   searchQuery: "",
   categories: persisted ? persisted.categories : structuredClone(DEFAULT_CATEGORIES),
+  changeCategories: persisted ? persisted.changeCategories : structuredClone(DEFAULT_CHANGE_CATEGORIES),
   items: persisted ? persisted.items : [],
   updatedAt: persisted ? persisted.updatedAt : null,
   categoriesUpdatedAt: persisted ? persisted.categoriesUpdatedAt : null,
+  changeCategoriesUpdatedAt: persisted ? persisted.changeCategoriesUpdatedAt : null,
   deletedItemIds: persisted ? persisted.deletedItemIds : {},
   deletedCategoryIds: persisted ? persisted.deletedCategoryIds : {},
+  deletedChangeCategoryIds: persisted ? persisted.deletedChangeCategoryIds : {},
   deletedHistoryIds: persisted ? persisted.deletedHistoryIds : {},
-  collapsed: { "to-buy": {}, "all-items": {} },
+  collapsed: { "to-buy": {}, "to-change": {}, "all-buy": {}, "all-change": {} },
   selectedItemId: null,
   detailEditing: false,
   detailEditRecurring: false,
   detailConfirmDelete: false,
-  boughtItemId: null,
-  addRecurring: false,
+  actionItemId: null,
   editingCategoryId: null,
   editingCategoryColor: "blue",
   deletingCategoryId: null,
@@ -214,13 +249,19 @@ function saveSyncConfig() {
 
 function buildDataPayload() {
   return {
-    version: 1,
+    version: 2,
     updatedAt: state.updatedAt || nowISO(),
     categoriesUpdatedAt: state.categoriesUpdatedAt || state.updatedAt || nowISO(),
+    changeCategoriesUpdatedAt: state.changeCategoriesUpdatedAt || null,
     categories: state.categories,
-    items: state.items,
+    changeCategories: state.changeCategories,
+    items: state.items.map((item) => ({
+      ...item,
+      needsBuying: item.needsAction
+    })),
     deletedItemIds: pruneTombstones(state.deletedItemIds),
     deletedCategoryIds: pruneTombstones(state.deletedCategoryIds),
+    deletedChangeCategoryIds: pruneTombstones(state.deletedChangeCategoryIds),
     deletedHistoryIds: pruneTombstones(state.deletedHistoryIds)
   };
 }
@@ -233,11 +274,18 @@ function writeLocalDataOnly() {
   }
 }
 
-function saveData({ markCategoriesChanged = false, skipSync = false } = {}) {
+function saveData({
+  markBuyCategoriesChanged = false,
+  markChangeCategoriesChanged = false,
+  skipSync = false
+} = {}) {
   const ts = nowISO();
   state.updatedAt = ts;
-  if (markCategoriesChanged || !state.categoriesUpdatedAt) {
+  if (markBuyCategoriesChanged || !state.categoriesUpdatedAt) {
     state.categoriesUpdatedAt = ts;
+  }
+  if (markChangeCategoriesChanged) {
+    state.changeCategoriesUpdatedAt = ts;
   }
   writeLocalDataOnly();
 
@@ -258,9 +306,9 @@ const RECURRING_SVG = `
   </svg>
 `;
 
-const PURCHASED_SVG = `
-  <svg class="purchased-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-label="Purchased">
-    <title>Purchased</title>
+const COMPLETED_SVG = `
+  <svg class="purchased-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-label="Done">
+    <title>Done</title>
     <path d="M5 13l4 4L19 7" stroke-linecap="round" stroke-linejoin="round"></path>
   </svg>
 `;
@@ -281,19 +329,55 @@ function escapeHTML(str) {
   }[ch]));
 }
 
-function getCategory(id) {
-  return state.categories.find((c) => c.id === id) || state.categories[0];
+function activeFilterKind() {
+  if (state.tab === "to-buy") return "buy";
+  if (state.tab === "to-change") return "change";
+  if (state.tab === "all-items") return state.allItemsKind;
+  return state.historyKind;
 }
 
-function categoryName(id) {
-  const cat = getCategory(id);
+function currentListKind() {
+  return activeFilterKind() === "change" ? "change" : "buy";
+}
+
+function categoriesFor(kind) {
+  return kind === "change" ? state.changeCategories : state.categories;
+}
+
+function setCategoriesFor(kind, nextList) {
+  if (kind === "change") {
+    state.changeCategories = nextList;
+  } else {
+    state.categories = nextList;
+  }
+}
+
+function deletedCategoryMapFor(kind) {
+  return kind === "change" ? state.deletedChangeCategoryIds : state.deletedCategoryIds;
+}
+
+function getCategory(kind, id) {
+  const list = categoriesFor(kind);
+  return list.find((c) => c.id === id) || list[0];
+}
+
+function categoryName(kind, id) {
+  const cat = getCategory(kind, id);
   return cat ? cat.name : "Uncategorized";
 }
 
-function categoryRgbVar(id) {
-  const cat = getCategory(id);
+function categoryRgbVar(kind, id) {
+  const cat = getCategory(kind, id);
   const key = cat && CATEGORY_COLORS[cat.color] ? cat.color : "blue";
   return `var(${CATEGORY_COLORS[key]})`;
+}
+
+function actionVerb(kind) {
+  return kind === "change" ? "Changed" : "Bought";
+}
+
+function neverVerb(kind) {
+  return kind === "change" ? "Never changed" : "Never bought";
 }
 
 function parseISO(iso) {
@@ -306,7 +390,7 @@ function diffDays(fromISO, toISO) {
 }
 
 function formatDate(iso) {
-  if (!iso) return "Never bought";
+  if (!iso) return "Never";
   const dt = parseISO(iso);
   const thisYear = new Date().getFullYear();
   return dt.toLocaleDateString("en-US", {
@@ -344,7 +428,7 @@ function addMonthsClamped(iso, months) {
 }
 
 function formatElapsedSince(iso, referenceISO = todayISO()) {
-  if (!iso) return "Never bought";
+  if (!iso) return "Never";
   const totalDays = diffDays(iso, referenceISO);
   if (totalDays === 0) return "Today";
   if (totalDays < 0) return `In ${Math.abs(totalDays)}d`;
@@ -369,13 +453,13 @@ function formatElapsedSince(iso, referenceISO = todayISO()) {
   return parts.join(" ");
 }
 
-function lastPurchaseDate(item) {
+function lastActionDate(item) {
   return item.history.length ? item.history[0].date : null;
 }
 
-function compareByOldestLastBought(a, b) {
-  const aLast = lastPurchaseDate(a);
-  const bLast = lastPurchaseDate(b);
+function compareByOldestLastAction(a, b) {
+  const aLast = lastActionDate(a);
+  const bLast = lastActionDate(b);
   if (!aLast && bLast) return -1;
   if (aLast && !bLast) return 1;
   if (aLast && bLast && aLast !== bLast) return aLast.localeCompare(bLast);
@@ -385,7 +469,7 @@ function compareByOldestLastBought(a, b) {
 function matchesSearch(item, extraNote) {
   const q = state.searchQuery.trim().toLowerCase();
   if (!q) return true;
-  const hay = `${item.name} ${categoryName(item.categoryId)} ${item.note || ""} ${extraNote || ""}`.toLowerCase();
+  const hay = `${item.name} ${categoryName(item.kind, item.categoryId)} ${item.note || ""} ${extraNote || ""}`.toLowerCase();
   return hay.includes(q);
 }
 
@@ -406,17 +490,18 @@ function renderSwatches(selectedColor, actionName) {
   }).join("");
 }
 
-function populateCategorySelect(selectId, selectedId) {
+function populateCategorySelect(selectId, kind, selectedId) {
   const select = document.getElementById(selectId);
   if (!select) return;
+  const list = categoriesFor(kind);
   const current = selectedId || select.value;
-  select.innerHTML = state.categories
+  select.innerHTML = list
     .map((cat) => `<option value="${escapeHTML(cat.id)}">${escapeHTML(cat.name)}</option>`)
     .join("");
-  if (state.categories.some((c) => c.id === current)) {
+  if (list.some((c) => c.id === current)) {
     select.value = current;
-  } else if (state.categories.length) {
-    select.value = state.categories[0].id;
+  } else if (list.length) {
+    select.value = list[0].id;
   }
 }
 
@@ -455,24 +540,36 @@ function renderSyncUI() {
 }
 
 function renderHeaderAndTabs() {
-  const toBuyCount = state.items.filter((i) => i.needsBuying).length;
-  const badge = document.getElementById("to-buy-badge");
-  badge.textContent = toBuyCount;
-  badge.classList.toggle("hidden", toBuyCount === 0);
+  const buyCount = state.items.filter((i) => i.kind === "buy" && i.needsAction).length;
+  const changeCount = state.items.filter((i) => i.kind === "change" && i.needsAction).length;
+
+  const buyBadge = document.getElementById("to-buy-badge");
+  buyBadge.textContent = buyCount;
+  buyBadge.classList.toggle("hidden", buyCount === 0);
+
+  const changeBadge = document.getElementById("to-change-badge");
+  changeBadge.textContent = changeCount;
+  changeBadge.classList.toggle("hidden", changeCount === 0);
 
   const titleEl = document.getElementById("screen-title");
   const subEl = document.getElementById("screen-subtitle");
 
   if (state.tab === "to-buy") {
     titleEl.textContent = "To Buy";
-    subEl.textContent = `${formatHeaderToday()} · ${toBuyCount} ${toBuyCount === 1 ? "item" : "items"}`;
+    subEl.textContent = `${formatHeaderToday()} · ${buyCount} ${buyCount === 1 ? "item" : "items"}`;
+  } else if (state.tab === "to-change") {
+    titleEl.textContent = "To Change";
+    subEl.textContent = `${formatHeaderToday()} · ${changeCount} ${changeCount === 1 ? "item" : "items"}`;
   } else if (state.tab === "all-items") {
+    const kind = state.allItemsKind;
+    const count = state.items.filter((i) => i.kind === kind).length;
+    const catCount = categoriesFor(kind).length;
     titleEl.textContent = "All Items";
-    subEl.textContent = `${state.items.length} ${state.items.length === 1 ? "item" : "items"} · ${state.categories.length} categories`;
+    subEl.textContent = `${count} ${kind === "change" ? "To Change" : "To Buy"} · ${catCount} ${catCount === 1 ? "category" : "categories"}`;
   } else {
-    const totalBuys = state.items.reduce((sum, i) => sum + i.history.length, 0);
-    titleEl.textContent = "Purchase History";
-    subEl.textContent = `${totalBuys} logged ${totalBuys === 1 ? "purchase" : "purchases"}`;
+    const totalEvents = state.items.reduce((sum, i) => sum + i.history.length, 0);
+    titleEl.textContent = "History";
+    subEl.textContent = `${totalEvents} logged ${totalEvents === 1 ? "event" : "events"}`;
   }
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -484,16 +581,29 @@ function renderHeaderAndTabs() {
 
 function renderCategoryBar() {
   const bar = document.getElementById("category-bar");
-  const allCount = state.items.filter((i) => (state.tab === "to-buy" ? i.needsBuying : true)).length;
+  const kind = activeFilterKind();
+
+  if (state.tab === "history" && kind === "all") {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+
+  const list = categoriesFor(kind);
+  const isActiveTab = state.tab === "to-buy" || state.tab === "to-change";
+  const allCount = state.items.filter(
+    (i) => i.kind === kind && (isActiveTab ? i.needsAction : true)
+  ).length;
+
   const pills = [
     `<button type="button" data-cat-filter="all" class="cat-pill ${state.category === "all" ? "active" : ""}">
       All <span class="count">${allCount}</span>
     </button>`
   ];
 
-  state.categories.forEach((cat) => {
+  list.forEach((cat) => {
     const count = state.items.filter(
-      (i) => i.categoryId === cat.id && (state.tab === "to-buy" ? i.needsBuying : true)
+      (i) => i.kind === kind && i.categoryId === cat.id && (isActiveTab ? i.needsAction : true)
     ).length;
     pills.push(`
       <button type="button" data-cat-filter="${escapeHTML(cat.id)}" class="cat-pill ${state.category === cat.id ? "active" : ""}">
@@ -502,22 +612,25 @@ function renderCategoryBar() {
     `);
   });
 
-  pills.push(`
-    <button type="button" data-open-categories="true" class="cat-pill edit-pill">Edit</button>
-  `);
+  if (state.tab !== "history") {
+    pills.push(`
+      <button type="button" data-open-categories="true" class="cat-pill edit-pill">Edit</button>
+    `);
+  }
 
   bar.innerHTML = pills.join("");
 }
 
 function renderCompactLine2(item) {
-  const last = lastPurchaseDate(item);
-  const lastText = last ? `Bought ${formatElapsedSince(last)}` : "Never bought";
+  const last = lastActionDate(item);
+  const lastText = last ? `${actionVerb(item.kind)} ${formatElapsedSince(last)}` : neverVerb(item.kind);
   const noteText = item.note ? ` · ${escapeHTML(item.note)}` : "";
   return `${lastText}${noteText}`;
 }
 
-function renderToBuyRow(item) {
-  const rgb = categoryRgbVar(item.categoryId);
+function renderActionRow(item) {
+  const rgb = categoryRgbVar(item.kind, item.categoryId);
+  const btnText = actionVerb(item.kind);
   return `
     <div class="item-card" data-open-detail="${escapeHTML(item.id)}">
       <div class="item-main">
@@ -529,20 +642,21 @@ function renderToBuyRow(item) {
       </div>
       <div class="item-actions">
         ${item.isRecurring ? RECURRING_SVG : ""}
-        <button type="button" class="bought-btn" data-bought-id="${escapeHTML(item.id)}">Bought</button>
+        <button type="button" class="bought-btn" data-action-id="${escapeHTML(item.id)}">${btnText}</button>
       </div>
     </div>
   `;
 }
 
 function renderAllItemsRow(item) {
-  const rgb = categoryRgbVar(item.categoryId);
+  const rgb = categoryRgbVar(item.kind, item.categoryId);
+  const btnText = actionVerb(item.kind);
   const controls = item.isRecurring
     ? `${RECURRING_SVG}
-       <button type="button" class="bought-btn" data-bought-id="${escapeHTML(item.id)}">Bought</button>`
-    : `${!item.needsBuying ? PURCHASED_SVG : ""}
-       <button type="button" class="outline-btn ${item.needsBuying ? "on-list" : ""}" data-toggle-need="${escapeHTML(item.id)}">
-         ${item.needsBuying ? "On List" : "+ Re-add"}
+       <button type="button" class="bought-btn" data-action-id="${escapeHTML(item.id)}">${btnText}</button>`
+    : `${!item.needsAction ? COMPLETED_SVG : ""}
+       <button type="button" class="outline-btn ${item.needsAction ? "on-list" : ""}" data-toggle-need="${escapeHTML(item.id)}">
+         ${item.needsAction ? "On List" : "+ Re-add"}
        </button>`;
 
   return `
@@ -559,16 +673,16 @@ function renderAllItemsRow(item) {
   `;
 }
 
-function renderGroupedSections(tab, items, rowRenderer) {
-  const groups = state.categories
+function renderGroupedSections(collapseKey, kind, items, rowRenderer) {
+  const groups = categoriesFor(kind)
     .map((cat) => {
       const groupItems = items
         .filter((i) => i.categoryId === cat.id)
-        .sort(compareByOldestLastBought);
+        .sort(compareByOldestLastAction);
       if (!groupItems.length) return "";
 
-      const collapsed = Boolean(state.collapsed[tab] && state.collapsed[tab][cat.id]);
-      const rgb = categoryRgbVar(cat.id);
+      const collapsed = Boolean(state.collapsed[collapseKey] && state.collapsed[collapseKey][cat.id]);
+      const rgb = categoryRgbVar(kind, cat.id);
 
       return `
         <section class="category-group">
@@ -576,7 +690,7 @@ function renderGroupedSections(tab, items, rowRenderer) {
             type="button"
             class="category-header"
             data-toggle-group="${escapeHTML(cat.id)}"
-            data-group-tab="${tab}"
+            data-group-key="${collapseKey}"
             aria-expanded="${!collapsed}"
             style="--cat-rgb: ${rgb};"
           >
@@ -595,17 +709,26 @@ function renderGroupedSections(tab, items, rowRenderer) {
   return `<div class="groups-stack">${groups.join("")}</div>`;
 }
 
-function renderEmptyFirstLaunch() {
+function renderEmptyFirstLaunch(kind) {
+  const label = kind === "change" ? "To Change" : "To Buy";
+  const hint = kind === "change"
+    ? "Tap below to add your first item to replace or maintain."
+    : "Tap below to add your first item to buy.";
   return `
     <div class="empty-card">
       <div class="empty-icon">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
-          <path d="M6 6h15l-1.5 9h-12z" stroke-linejoin="round"></path>
-          <path d="M6 6L5 3H2" stroke-linecap="round"></path>
+          ${kind === "change"
+            ? `<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" stroke-linecap="round" stroke-linejoin="round"></path>
+               <path d="M3 3v5h5" stroke-linecap="round" stroke-linejoin="round"></path>
+               <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" stroke-linecap="round" stroke-linejoin="round"></path>
+               <path d="M16 16h5v5" stroke-linecap="round" stroke-linejoin="round"></path>`
+            : `<path d="M6 6h15l-1.5 9h-12z" stroke-linejoin="round"></path>
+               <path d="M6 6L5 3H2" stroke-linecap="round"></path>`}
         </svg>
       </div>
-      <p class="empty-title">Your list is empty</p>
-      <p class="empty-desc">Tap below to add your first item to buy.</p>
+      <p class="empty-title">Your ${label} list is empty</p>
+      <p class="empty-desc">${hint}</p>
       <div class="empty-actions">
         <button type="button" id="empty-add-btn" class="primary-pill-btn">+ Add First Item</button>
       </div>
@@ -613,21 +736,23 @@ function renderEmptyFirstLaunch() {
   `;
 }
 
-function renderToBuyView() {
-  if (state.items.length === 0) {
-    return renderEmptyFirstLaunch();
+function renderActiveListView(kind, collapseKey) {
+  const kindItems = state.items.filter((i) => i.kind === kind);
+  if (kindItems.length === 0 && !state.searchQuery.trim()) {
+    return renderEmptyFirstLaunch(kind);
   }
 
-  const filtered = state.items
-    .filter((i) => i.needsBuying)
+  const filtered = kindItems
+    .filter((i) => i.needsAction)
     .filter((i) => state.category === "all" || i.categoryId === state.category)
     .filter((i) => matchesSearch(i))
-    .sort(compareByOldestLastBought);
+    .sort(compareByOldestLastAction);
 
+  const label = kind === "change" ? "To Change" : "To Buy";
   if (!filtered.length) {
     const desc = state.searchQuery.trim()
       ? `No items match "${escapeHTML(state.searchQuery.trim())}".`
-      : `Nothing left to buy${state.category !== "all" ? ` in ${escapeHTML(categoryName(state.category))}` : ""}.`;
+      : `Nothing left on ${label}${state.category !== "all" ? ` in ${escapeHTML(categoryName(kind, state.category))}` : ""}.`;
     return `
       <div class="empty-card">
         <div class="empty-icon">
@@ -642,42 +767,67 @@ function renderToBuyView() {
   }
 
   if (state.category === "all" && !state.searchQuery.trim()) {
-    return renderGroupedSections("to-buy", filtered, renderToBuyRow);
+    return renderGroupedSections(collapseKey, kind, filtered, renderActionRow);
   }
 
-  return `<div class="list-stack">${filtered.map(renderToBuyRow).join("")}</div>`;
+  return `<div class="list-stack">${filtered.map(renderActionRow).join("")}</div>`;
 }
 
 function renderAllItemsView() {
-  if (state.items.length === 0) {
-    return renderEmptyFirstLaunch();
+  const kind = state.allItemsKind;
+  const buyCount = state.items.filter((i) => i.kind === "buy").length;
+  const changeCount = state.items.filter((i) => i.kind === "change").length;
+
+  const switcher = `
+    <div class="view-switch">
+      <button type="button" data-all-kind="buy" class="view-switch-btn ${kind === "buy" ? "active" : ""}">
+        To Buy (${buyCount})
+      </button>
+      <button type="button" data-all-kind="change" class="view-switch-btn ${kind === "change" ? "active" : ""}">
+        To Change (${changeCount})
+      </button>
+    </div>
+  `;
+
+  const kindItems = state.items.filter((i) => i.kind === kind);
+  if (kindItems.length === 0 && !state.searchQuery.trim()) {
+    return `${switcher}${renderEmptyFirstLaunch(kind)}`;
   }
 
-  const filtered = state.items
+  const filtered = kindItems
     .filter((i) => state.category === "all" || i.categoryId === state.category)
     .filter((i) => matchesSearch(i))
-    .sort(compareByOldestLastBought);
+    .sort(compareByOldestLastAction);
 
   if (!filtered.length) {
-    return `
+    return `${switcher}
       <div class="empty-card">
         <p class="empty-title">No items found</p>
-        <p class="empty-desc">${state.searchQuery.trim() ? `No items match "${escapeHTML(state.searchQuery.trim())}".` : `No items in ${escapeHTML(categoryName(state.category))} yet.`}</p>
+        <p class="empty-desc">${state.searchQuery.trim() ? `No items match "${escapeHTML(state.searchQuery.trim())}".` : `No items in ${escapeHTML(categoryName(kind, state.category))} yet.`}</p>
       </div>
     `;
   }
 
   if (state.category === "all" && !state.searchQuery.trim()) {
-    return renderGroupedSections("all-items", filtered, renderAllItemsRow);
+    return `${switcher}${renderGroupedSections(`all-${kind}`, kind, filtered, renderAllItemsRow)}`;
   }
 
-  return `<div class="list-stack">${filtered.map(renderAllItemsRow).join("")}</div>`;
+  return `${switcher}<div class="list-stack">${filtered.map(renderAllItemsRow).join("")}</div>`;
 }
 
 function renderHistoryView() {
+  const filterBar = `
+    <div class="view-switch cols-3">
+      <button type="button" data-history-kind="all" class="view-switch-btn ${state.historyKind === "all" ? "active" : ""}">All</button>
+      <button type="button" data-history-kind="buy" class="view-switch-btn ${state.historyKind === "buy" ? "active" : ""}">Bought</button>
+      <button type="button" data-history-kind="change" class="view-switch-btn ${state.historyKind === "change" ? "active" : ""}">Changed</button>
+    </div>
+  `;
+
   const events = [];
   state.items.forEach((item) => {
-    if (state.category !== "all" && item.categoryId !== state.category) return;
+    if (state.historyKind !== "all" && item.kind !== state.historyKind) return;
+    if (state.historyKind !== "all" && state.category !== "all" && item.categoryId !== state.category) return;
     item.history.forEach((entry) => {
       if (matchesSearch(item, entry.note)) {
         events.push({ item, entry });
@@ -688,24 +838,25 @@ function renderHistoryView() {
   events.sort((a, b) => b.entry.date.localeCompare(a.entry.date) || a.item.name.localeCompare(b.item.name));
 
   if (!events.length) {
-    return `
+    return `${filterBar}
       <div class="empty-card">
-        <p class="empty-title">No purchase history yet</p>
-        <p class="empty-desc">Tap Bought on any item to record its purchase date and remarks.</p>
+        <p class="empty-title">No history yet</p>
+        <p class="empty-desc">Tap Bought or Changed on any item to record its date and remarks.</p>
       </div>
     `;
   }
 
-  return `<div class="list-stack">${events
+  const rows = events
     .map(({ item, entry }) => {
-      const rgb = categoryRgbVar(item.categoryId);
-      const meta = `${escapeHTML(categoryName(item.categoryId))}${entry.note ? ` · ${escapeHTML(entry.note)}` : ""}`;
+      const rgb = categoryRgbVar(item.kind, item.categoryId);
+      const meta = `${escapeHTML(categoryName(item.kind, item.categoryId))}${entry.note ? ` · ${escapeHTML(entry.note)}` : ""}`;
       return `
         <div class="history-card" data-open-detail="${escapeHTML(item.id)}">
           <div class="history-top">
             <div class="item-line1">
               <span class="cat-dot" style="--cat-rgb: ${rgb};"></span>
               <span class="item-name">${escapeHTML(item.name)}</span>
+              <span class="kind-tag ${item.kind === "change" ? "is-change" : ""}">${actionVerb(item.kind)}</span>
             </div>
             <span class="history-date">${formatDate(entry.date)}</span>
           </div>
@@ -716,13 +867,16 @@ function renderHistoryView() {
         </div>
       `;
     })
-    .join("")}</div>`;
+    .join("");
+
+  return `${filterBar}<div class="list-stack">${rows}</div>`;
 }
 
 function renderDetailSheet() {
   const item = state.items.find((i) => i.id === state.selectedItemId);
   if (!item) return;
 
+  const isChange = item.kind === "change";
   const content = document.getElementById("detail-content");
 
   if (state.detailEditing) {
@@ -741,7 +895,7 @@ function renderDetailSheet() {
           <select id="edit-item-category" class="field-select"></select>
         </div>
         <div>
-          <span class="field-label">Purchase Type</span>
+          <span class="field-label">Frequency</span>
           <div class="segmented">
             <button type="button" id="edit-type-onetime" class="seg-btn ${!state.detailEditRecurring ? "active" : ""}">One-time</button>
             <button type="button" id="edit-type-recurring" class="seg-btn ${state.detailEditRecurring ? "active" : ""}">Recurring</button>
@@ -749,7 +903,7 @@ function renderDetailSheet() {
         </div>
         <div>
           <label for="edit-item-note" class="field-label">Note / Remarks</label>
-          <input id="edit-item-note" type="text" value="${escapeHTML(item.note)}" placeholder="Brand, size, or store" class="field-input" />
+          <input id="edit-item-note" type="text" value="${escapeHTML(item.note)}" placeholder="Brand, model, size, or store" class="field-input" />
         </div>
         <button type="submit" class="btn-primary">Save Changes</button>
         ${
@@ -762,19 +916,21 @@ function renderDetailSheet() {
         }
       </form>
     `;
-    populateCategorySelect("edit-item-category", item.categoryId);
+    populateCategorySelect("edit-item-category", item.kind, item.categoryId);
     return;
   }
 
-  const last = lastPurchaseDate(item);
-  const rgb = categoryRgbVar(item.categoryId);
+  const last = lastActionDate(item);
+  const rgb = categoryRgbVar(item.kind, item.categoryId);
 
   content.innerHTML = `
     <div class="sheet-header">
       <div style="min-width:0;">
         <div class="item-line1" style="font-size:12px; color:var(--text-muted);">
           <span class="cat-dot" style="--cat-rgb: ${rgb};"></span>
-          <span>${escapeHTML(categoryName(item.categoryId))}</span>
+          <span>${isChange ? "To Change" : "To Buy"}</span>
+          <span>·</span>
+          <span>${escapeHTML(categoryName(item.kind, item.categoryId))}</span>
           <span>·</span>
           <span>${item.isRecurring ? "Recurring" : "One-time"}</span>
         </div>
@@ -789,17 +945,17 @@ function renderDetailSheet() {
 
     <div class="detail-stats">
       <div class="stat-card">
-        <div class="stat-label">Last Purchase Date</div>
-        <div class="stat-value">${formatDate(last)}</div>
+        <div class="stat-label">${isChange ? "Last Changed Date" : "Last Purchase Date"}</div>
+        <div class="stat-value">${last ? formatDate(last) : neverVerb(item.kind)}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Times Bought</div>
+        <div class="stat-label">${isChange ? "Times Changed" : "Times Bought"}</div>
         <div class="stat-value">${item.history.length}</div>
       </div>
     </div>
 
     <div style="margin-bottom:14px;">
-      <div class="field-label">Purchase History (${item.history.length})</div>
+      <div class="field-label">${isChange ? "Change History" : "Purchase History"} (${item.history.length})</div>
       <div class="list-stack">
         ${
           item.history.length
@@ -812,7 +968,7 @@ function renderDetailSheet() {
                     </div>
                     <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
                       <span style="color:var(--text-muted);">${idx === 0 ? "Latest" : `${Math.abs(diffDays(entry.date, item.history[idx - 1].date))}d gap`}</span>
-                      <button type="button" class="mini-icon-btn danger" data-delete-history="${escapeHTML(entry.id)}" title="Delete entry" aria-label="Delete purchase entry">
+                      <button type="button" class="mini-icon-btn danger" data-delete-history="${escapeHTML(entry.id)}" title="Delete entry" aria-label="Delete entry">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                           <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round"></path>
                         </svg>
@@ -821,7 +977,7 @@ function renderDetailSheet() {
                   </div>
                 `)
                 .join("")
-            : `<div class="hint-box">Not purchased yet.</div>`
+            : `<div class="hint-box">${isChange ? "Not changed yet." : "Not purchased yet."}</div>`
         }
       </div>
     </div>
@@ -830,11 +986,11 @@ function renderDetailSheet() {
       ${
         !item.isRecurring
           ? `<button type="button" id="detail-toggle-need" class="btn-secondary">
-               ${item.needsBuying ? "Remove from To Buy" : "Add to To Buy"}
+               ${item.needsAction ? `Remove from ${isChange ? "To Change" : "To Buy"}` : `Add to ${isChange ? "To Change" : "To Buy"}`}
              </button>`
           : ""
       }
-      <button type="button" id="detail-record-bought" class="btn-primary">Record Purchase</button>
+      <button type="button" id="detail-record-action" class="btn-primary">${isChange ? "Record Change" : "Record Purchase"}</button>
     </div>
   `;
 }
@@ -842,12 +998,14 @@ function renderDetailSheet() {
 function renderCategoriesSheet() {
   document.getElementById("cat-new-swatches").innerHTML = renderSwatches(state.newCategoryColor, "new-cat");
   const listEl = document.getElementById("categories-list");
-  const canDelete = state.categories.length > 1;
+  const kind = state.manageKind;
+  const list = categoriesFor(kind);
+  const canDelete = list.length > 1;
 
-  listEl.innerHTML = state.categories
+  listEl.innerHTML = list
     .map((cat, idx) => {
-      const itemCount = state.items.filter((i) => i.categoryId === cat.id).length;
-      const rgb = categoryRgbVar(cat.id);
+      const itemCount = state.items.filter((i) => i.kind === kind && i.categoryId === cat.id).length;
+      const rgb = categoryRgbVar(kind, cat.id);
 
       if (state.editingCategoryId === cat.id) {
         return `
@@ -866,7 +1024,7 @@ function renderCategoriesSheet() {
       }
 
       if (state.deletingCategoryId === cat.id) {
-        const others = state.categories.filter((c) => c.id !== cat.id);
+        const others = list.filter((c) => c.id !== cat.id);
         return `
           <div class="cat-manage-row deleting">
             <div style="font-size:12px; font-weight:600;">
@@ -896,7 +1054,7 @@ function renderCategoriesSheet() {
             <button type="button" class="mini-icon-btn" data-cat-move="${escapeHTML(cat.id)}" data-delta="-1" ${idx === 0 ? "disabled" : ""} aria-label="Move ${escapeHTML(cat.name)} up">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 15l-6-6-6 6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
             </button>
-            <button type="button" class="mini-icon-btn" data-cat-move="${escapeHTML(cat.id)}" data-delta="1" ${idx === state.categories.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHTML(cat.name)} down">
+            <button type="button" class="mini-icon-btn" data-cat-move="${escapeHTML(cat.id)}" data-delta="1" ${idx === list.length - 1 ? "disabled" : ""} aria-label="Move ${escapeHTML(cat.name)} down">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 9l6 6 6-6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
             </button>
             <button type="button" class="mini-text-btn" data-cat-edit="${escapeHTML(cat.id)}">Edit</button>
@@ -915,7 +1073,9 @@ function render() {
   renderCategoryBar();
   const body = document.getElementById("app-body");
   if (state.tab === "to-buy") {
-    body.innerHTML = renderToBuyView();
+    body.innerHTML = renderActiveListView("buy", "to-buy");
+  } else if (state.tab === "to-change") {
+    body.innerHTML = renderActiveListView("change", "to-change");
   } else if (state.tab === "all-items") {
     body.innerHTML = renderAllItemsView();
   } else {
@@ -938,34 +1098,46 @@ function showUndoToast(msg, canUndo = true) {
 function undoLastAction() {
   if (!state.undoSnapshot) return;
   state.categories = state.undoSnapshot.categories;
+  state.changeCategories = state.undoSnapshot.changeCategories;
   state.items = state.undoSnapshot.items;
   state.deletedItemIds = state.undoSnapshot.deletedItemIds || {};
   state.deletedCategoryIds = state.undoSnapshot.deletedCategoryIds || {};
+  state.deletedChangeCategoryIds = state.undoSnapshot.deletedChangeCategoryIds || {};
   state.deletedHistoryIds = state.undoSnapshot.deletedHistoryIds || {};
   state.undoSnapshot = null;
   document.getElementById("undo-toast").classList.add("hidden");
-  saveData({ markCategoriesChanged: true });
+  saveData({ markBuyCategoriesChanged: true, markChangeCategoriesChanged: true });
   if (state.selectedItemId) renderDetailSheet();
   render();
 }
 
-function openBoughtSheet(id) {
+function openActionSheet(id) {
   const item = state.items.find((x) => x.id === id);
   if (!item) return;
-  state.boughtItemId = id;
-  document.getElementById("bought-item-subtitle").textContent = `${item.name} · ${categoryName(item.categoryId)}`;
-  document.getElementById("bought-date").value = todayISO();
-  document.getElementById("bought-note").value = item.note || "";
-  document.getElementById("bought-behavior-hint").textContent = item.isRecurring
-    ? "Recurring — stays on To Buy with updated date & remarks."
-    : "One-time — moves off To Buy into History.";
-  document.getElementById("bought-sheet").classList.remove("hidden");
-  document.getElementById("bought-note").focus();
+
+  const isChange = item.kind === "change";
+  state.actionItemId = id;
+  document.getElementById("action-sheet-title").textContent = isChange ? "Record Change" : "Record Purchase";
+  document.getElementById("action-date-label").textContent = isChange ? "Change Date" : "Purchase Date";
+  document.getElementById("action-submit-btn").textContent = isChange ? "Save Change" : "Save Purchase";
+  document.getElementById("action-item-subtitle").textContent = `${item.name} · ${categoryName(item.kind, item.categoryId)}`;
+  document.getElementById("action-date").value = todayISO();
+  document.getElementById("action-note").value = item.note || "";
+  document.getElementById("action-behavior-hint").textContent = isChange
+    ? (item.isRecurring
+      ? "Recurring — stays on To Change with updated date & remarks."
+      : "One-time — moves off To Change into History.")
+    : (item.isRecurring
+      ? "Recurring — stays on To Buy with updated date & remarks."
+      : "One-time — moves off To Buy into History.");
+
+  document.getElementById("action-sheet").classList.remove("hidden");
+  document.getElementById("action-note").focus();
 }
 
-function closeBoughtSheet() {
-  state.boughtItemId = null;
-  document.getElementById("bought-sheet").classList.add("hidden");
+function closeActionSheet() {
+  state.actionItemId = null;
+  document.getElementById("action-sheet").classList.add("hidden");
 }
 
 function openDetail(id) {
@@ -990,12 +1162,20 @@ function setAddType(isRecurring) {
 }
 
 function openAddSheet() {
-  const defaultCat = state.category !== "all" ? state.category : state.categories[0]?.id;
-  populateCategorySelect("new-category", defaultCat);
+  const kind = currentListKind();
+  state.addKind = kind;
+  const isChange = kind === "change";
+
+  document.getElementById("add-sheet-title").textContent = isChange ? "New To Change Item" : "New To Buy Item";
+  document.getElementById("new-name").placeholder = isChange ? "e.g., Water Filter Cartridge" : "e.g., Paper Towels";
+  document.getElementById("add-submit-btn").textContent = isChange ? "Add to To Change" : "Add to To Buy";
+
+  const defaultCat = state.category !== "all" ? state.category : categoriesFor(kind)[0]?.id;
+  populateCategorySelect("new-category", kind, defaultCat);
   document.getElementById("inline-cat-box").classList.add("hidden");
   document.getElementById("inline-cat-name").value = "";
   document.getElementById("inline-cat-swatches").innerHTML = renderSwatches(state.inlineCategoryColor, "inline-cat");
-  setAddType(false);
+  setAddType(isChange);
   document.getElementById("add-sheet").classList.remove("hidden");
   document.getElementById("new-name").focus();
 }
@@ -1007,8 +1187,12 @@ function closeAddSheet() {
 }
 
 function openCategoriesSheet() {
+  const kind = currentListKind();
+  state.manageKind = kind;
   state.editingCategoryId = null;
   state.deletingCategoryId = null;
+  document.getElementById("categories-sheet-subtitle").textContent =
+    kind === "change" ? "To Change categories" : "To Buy categories";
   renderCategoriesSheet();
   document.getElementById("categories-sheet").classList.remove("hidden");
 }
@@ -1023,9 +1207,10 @@ function exportBackup() {
   const payload = JSON.stringify(
     {
       app: "Things to Buy",
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       categories: state.categories,
+      changeCategories: state.changeCategories,
       items: state.items
     },
     null,
@@ -1056,17 +1241,22 @@ function handleImportFile(file) {
       const ts = nowISO();
       state.undoSnapshot = {
         categories: structuredClone(state.categories),
+        changeCategories: structuredClone(state.changeCategories),
         items: structuredClone(state.items),
         deletedItemIds: structuredClone(state.deletedItemIds),
         deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+        deletedChangeCategoryIds: structuredClone(state.deletedChangeCategoryIds),
         deletedHistoryIds: structuredClone(state.deletedHistoryIds)
       };
+      const hasChangeCats = Array.isArray(parsed.changeCategories) && parsed.changeCategories.length > 0;
       const normalized = normalizePayload(
         {
           categories: parsed.categories,
+          changeCategories: hasChangeCats ? parsed.changeCategories : undefined,
           items: parsed.items,
           updatedAt: ts,
-          categoriesUpdatedAt: ts
+          categoriesUpdatedAt: ts,
+          changeCategoriesUpdatedAt: hasChangeCats ? ts : null
         },
         ts
       );
@@ -1076,12 +1266,14 @@ function handleImportFile(file) {
       }
 
       state.categories = normalized.categories;
+      state.changeCategories = normalized.changeCategories;
       state.items = normalized.items;
       state.deletedItemIds = {};
       state.deletedCategoryIds = {};
+      state.deletedChangeCategoryIds = {};
       state.deletedHistoryIds = {};
       state.category = "all";
-      saveData({ markCategoriesChanged: true });
+      saveData({ markBuyCategoriesChanged: true, markChangeCategoriesChanged: hasChangeCats });
       renderCategoriesSheet();
       render();
       showUndoToast(`Imported ${normalized.items.length} items`);
@@ -1111,49 +1303,89 @@ function mergeTombstoneMaps(a, b) {
   return pruneTombstones(merged);
 }
 
+function mergeCategoryLists(localCats, remoteCats, localTime, remoteTime, deletedMap, fallbackList) {
+  const lTime = localTime || "";
+  const rTime = remoteTime || "";
+
+  if (!lTime && rTime) {
+    return remoteCats.filter((c) => {
+      const delAt = deletedMap[c.id] || "";
+      return !(delAt && delAt >= (c.updatedAt || ""));
+    });
+  }
+  if (lTime && !rTime) {
+    return localCats.filter((c) => {
+      const delAt = deletedMap[c.id] || "";
+      return !(delAt && delAt >= (c.updatedAt || ""));
+    });
+  }
+
+  const remoteNewer = rTime > lTime;
+  const primary = remoteNewer ? remoteCats : localCats;
+  const secondary = remoteNewer ? localCats : remoteCats;
+
+  const seen = new Set();
+  const merged = [];
+  [...primary, ...secondary].forEach((cat) => {
+    if (!cat || seen.has(cat.id)) return;
+    const delAt = deletedMap[cat.id] || "";
+    const catTs = cat.updatedAt || "";
+    if (delAt && delAt >= catTs) return;
+    seen.add(cat.id);
+    merged.push({ ...cat });
+  });
+
+  if (!merged.length) {
+    merged.push({ ...fallbackList[0], updatedAt: nowISO() });
+  }
+  return merged;
+}
+
 function mergeAppData(localRaw, remoteRaw) {
   const local = normalizePayload(localRaw);
   const remote = normalizePayload(remoteRaw);
 
-  const localUntouched = !local.updatedAt && !local.categoriesUpdatedAt && local.items.length === 0;
-  const remoteHasData = Boolean(remote.updatedAt || remote.categoriesUpdatedAt || remote.items.length > 0);
+  const localUntouched =
+    !local.updatedAt && !local.categoriesUpdatedAt && !local.changeCategoriesUpdatedAt && local.items.length === 0;
+  const remoteHasData = Boolean(
+    remote.updatedAt || remote.categoriesUpdatedAt || remote.changeCategoriesUpdatedAt || remote.items.length > 0
+  );
   if (localUntouched && remoteHasData) {
     return remote;
   }
 
-  const remoteUntouched = !remote.updatedAt && !remote.categoriesUpdatedAt && remote.items.length === 0;
+  const remoteUntouched =
+    !remote.updatedAt && !remote.categoriesUpdatedAt && !remote.changeCategoriesUpdatedAt && remote.items.length === 0;
   if (remoteUntouched) {
     return local;
   }
 
   const deletedItemIds = mergeTombstoneMaps(local.deletedItemIds, remote.deletedItemIds);
   const deletedCategoryIds = mergeTombstoneMaps(local.deletedCategoryIds, remote.deletedCategoryIds);
+  const deletedChangeCategoryIds = mergeTombstoneMaps(local.deletedChangeCategoryIds, remote.deletedChangeCategoryIds);
   const deletedHistoryIds = mergeTombstoneMaps(local.deletedHistoryIds, remote.deletedHistoryIds);
 
-  const localCatsTime = local.categoriesUpdatedAt || "";
-  const remoteCatsTime = remote.categoriesUpdatedAt || "";
-  const remoteCatsNewer = remoteCatsTime > localCatsTime;
-  const primaryCats = remoteCatsNewer ? remote.categories : local.categories;
-  const secondaryCats = remoteCatsNewer ? local.categories : remote.categories;
+  const mergedCategories = mergeCategoryLists(
+    local.categories,
+    remote.categories,
+    local.categoriesUpdatedAt,
+    remote.categoriesUpdatedAt,
+    deletedCategoryIds,
+    DEFAULT_CATEGORIES
+  );
+  const mergedChangeCategories = mergeCategoryLists(
+    local.changeCategories,
+    remote.changeCategories,
+    local.changeCategoriesUpdatedAt,
+    remote.changeCategoriesUpdatedAt,
+    deletedChangeCategoryIds,
+    DEFAULT_CHANGE_CATEGORIES
+  );
 
-  const seenCatIds = new Set();
-  const mergedCategories = [];
-
-  [...primaryCats, ...secondaryCats].forEach((cat) => {
-    if (!cat || seenCatIds.has(cat.id)) return;
-    const delAt = deletedCategoryIds[cat.id] || "";
-    const catTs = cat.updatedAt || "";
-    if (delAt && delAt >= catTs) return;
-    seenCatIds.add(cat.id);
-    mergedCategories.push({ ...cat });
-  });
-
-  if (!mergedCategories.length) {
-    mergedCategories.push({ ...DEFAULT_CATEGORIES[0], updatedAt: nowISO() });
-  }
-
-  const validCatIds = new Set(mergedCategories.map((c) => c.id));
-  const fallbackCatId = mergedCategories[0].id;
+  const validBuyCatIds = new Set(mergedCategories.map((c) => c.id));
+  const fallbackBuyCatId = mergedCategories[0].id;
+  const validChangeCatIds = new Set(mergedChangeCategories.map((c) => c.id));
+  const fallbackChangeCatId = mergedChangeCategories[0].id;
 
   const localItemMap = new Map(local.items.map((i) => [i.id, i]));
   const remoteItemMap = new Map(remote.items.map((i) => [i.id, i]));
@@ -1171,6 +1403,10 @@ function mergeAppData(localRaw, remoteRaw) {
     if (delAt && delAt >= newestTime) return;
 
     const winner = rTime > lTime ? rItem : lItem;
+    const kind = winner.kind === "change" ? "change" : "buy";
+    const validIds = kind === "change" ? validChangeCatIds : validBuyCatIds;
+    const fallbackId = kind === "change" ? fallbackChangeCatId : fallbackBuyCatId;
+
     const historyMap = new Map();
     [lItem, rItem].forEach((side) => {
       if (!side || !Array.isArray(side.history)) return;
@@ -1188,10 +1424,12 @@ function mergeAppData(localRaw, remoteRaw) {
 
     mergedItems.push({
       id: winner.id,
+      kind,
       name: winner.name,
-      categoryId: validCatIds.has(winner.categoryId) ? winner.categoryId : fallbackCatId,
+      categoryId: validIds.has(winner.categoryId) ? winner.categoryId : fallbackId,
       isRecurring: Boolean(winner.isRecurring),
-      needsBuying: Boolean(winner.needsBuying),
+      needsAction: Boolean(winner.needsAction),
+      needsBuying: Boolean(winner.needsAction),
       note: winner.note || "",
       updatedAt: newestTime || nowISO(),
       history
@@ -1201,15 +1439,20 @@ function mergeAppData(localRaw, remoteRaw) {
   const updatedAt = [local.updatedAt, remote.updatedAt].filter(Boolean).sort().pop() || nowISO();
   const categoriesUpdatedAt =
     [local.categoriesUpdatedAt, remote.categoriesUpdatedAt].filter(Boolean).sort().pop() || updatedAt;
+  const changeCategoriesUpdatedAt =
+    [local.changeCategoriesUpdatedAt, remote.changeCategoriesUpdatedAt].filter(Boolean).sort().pop() || null;
 
   return {
-    version: 1,
+    version: 2,
     updatedAt,
     categoriesUpdatedAt,
+    changeCategoriesUpdatedAt,
     categories: mergedCategories,
+    changeCategories: mergedChangeCategories,
     items: mergedItems,
     deletedItemIds,
     deletedCategoryIds,
+    deletedChangeCategoryIds,
     deletedHistoryIds
   };
 }
@@ -1217,9 +1460,11 @@ function mergeAppData(localRaw, remoteRaw) {
 function canonicalPayloadString(payload) {
   return JSON.stringify({
     categories: payload.categories,
+    changeCategories: payload.changeCategories,
     items: [...payload.items].sort((a, b) => a.id.localeCompare(b.id)),
     deletedItemIds: payload.deletedItemIds,
     deletedCategoryIds: payload.deletedCategoryIds,
+    deletedChangeCategoryIds: payload.deletedChangeCategoryIds,
     deletedHistoryIds: payload.deletedHistoryIds
   });
 }
@@ -1261,9 +1506,7 @@ async function findExistingSyncGist(token) {
 async function fetchGistData(token, gistId) {
   const gist = await githubFetch(`/gists/${encodeURIComponent(gistId)}`, token);
   const file = gist && gist.files ? gist.files[SYNC_FILENAME] : null;
-  if (!file) {
-    return null;
-  }
+  if (!file) return null;
   let rawContent = file.content;
   if (file.truncated && file.raw_url) {
     const rawRes = await fetch(file.raw_url);
@@ -1358,6 +1601,7 @@ async function syncNow({ silent = false, forcePush = false } = {}) {
       s.gistId = gistId;
       state.updatedAt = payload.updatedAt;
       state.categoriesUpdatedAt = payload.categoriesUpdatedAt;
+      state.changeCategoriesUpdatedAt = payload.changeCategoriesUpdatedAt;
       writeLocalDataOnly();
     } else {
       s.gistId = gistId;
@@ -1366,26 +1610,34 @@ async function syncNow({ silent = false, forcePush = false } = {}) {
         await updateSyncGist(s.token, gistId, buildDataPayload());
       } else {
         const localPayload = {
-          version: 1,
+          version: 2,
           updatedAt: state.updatedAt,
           categoriesUpdatedAt: state.categoriesUpdatedAt,
+          changeCategoriesUpdatedAt: state.changeCategoriesUpdatedAt,
           categories: state.categories,
+          changeCategories: state.changeCategories,
           items: state.items,
           deletedItemIds: state.deletedItemIds,
           deletedCategoryIds: state.deletedCategoryIds,
+          deletedChangeCategoryIds: state.deletedChangeCategoryIds,
           deletedHistoryIds: state.deletedHistoryIds
         };
         const merged = mergeAppData(localPayload, remoteRaw);
         const remoteNorm = normalizePayload(remoteRaw);
 
         state.categories = merged.categories;
+        state.changeCategories = merged.changeCategories;
         state.items = merged.items;
         state.updatedAt = merged.updatedAt;
         state.categoriesUpdatedAt = merged.categoriesUpdatedAt;
+        state.changeCategoriesUpdatedAt = merged.changeCategoriesUpdatedAt;
         state.deletedItemIds = merged.deletedItemIds;
         state.deletedCategoryIds = merged.deletedCategoryIds;
+        state.deletedChangeCategoryIds = merged.deletedChangeCategoryIds;
         state.deletedHistoryIds = merged.deletedHistoryIds;
-        if (state.category !== "all" && !state.categories.some((c) => c.id === state.category)) {
+
+        const filterKind = activeFilterKind();
+        if (filterKind !== "all" && state.category !== "all" && !categoriesFor(filterKind).some((c) => c.id === state.category)) {
           state.category = "all";
         }
         writeLocalDataOnly();
@@ -1475,10 +1727,14 @@ function closeSyncSheet() {
   document.getElementById("sync-sheet").classList.add("hidden");
 }
 
+// ==========================================
 // Event Delegation & Bindings
+// ==========================================
+
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.tab = btn.dataset.tab;
+    state.category = "all";
     render();
   });
 });
@@ -1526,16 +1782,30 @@ document.getElementById("category-bar").addEventListener("click", (e) => {
 });
 
 document.getElementById("app-body").addEventListener("click", (e) => {
-  const boughtBtn = e.target.closest("[data-bought-id]");
-  if (boughtBtn) {
-    openBoughtSheet(boughtBtn.dataset.boughtId);
+  const allKindBtn = e.target.closest("[data-all-kind]");
+  if (allKindBtn) {
+    state.allItemsKind = allKindBtn.dataset.allKind;
+    state.category = "all";
+    render();
+    return;
+  }
+  const histKindBtn = e.target.closest("[data-history-kind]");
+  if (histKindBtn) {
+    state.historyKind = histKindBtn.dataset.historyKind;
+    state.category = "all";
+    render();
+    return;
+  }
+  const actionBtn = e.target.closest("[data-action-id]");
+  if (actionBtn) {
+    openActionSheet(actionBtn.dataset.actionId);
     return;
   }
   const toggleNeedBtn = e.target.closest("[data-toggle-need]");
   if (toggleNeedBtn) {
     const item = state.items.find((i) => i.id === toggleNeedBtn.dataset.toggleNeed);
     if (item) {
-      item.needsBuying = !item.needsBuying;
+      item.needsAction = !item.needsAction;
       item.updatedAt = nowISO();
       saveData();
       render();
@@ -1544,10 +1814,10 @@ document.getElementById("app-body").addEventListener("click", (e) => {
   }
   const groupBtn = e.target.closest("[data-toggle-group]");
   if (groupBtn) {
-    const tab = groupBtn.dataset.groupTab;
+    const key = groupBtn.dataset.groupKey;
     const catId = groupBtn.dataset.toggleGroup;
-    if (!state.collapsed[tab]) state.collapsed[tab] = {};
-    state.collapsed[tab][catId] = !state.collapsed[tab][catId];
+    if (!state.collapsed[key]) state.collapsed[key] = {};
+    state.collapsed[key][catId] = !state.collapsed[key][catId];
     render();
     return;
   }
@@ -1606,9 +1876,11 @@ document.getElementById("detail-content").addEventListener("click", (e) => {
     const ts = nowISO();
     state.undoSnapshot = {
       categories: structuredClone(state.categories),
+      changeCategories: structuredClone(state.changeCategories),
       items: structuredClone(state.items),
       deletedItemIds: structuredClone(state.deletedItemIds),
       deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+      deletedChangeCategoryIds: structuredClone(state.deletedChangeCategoryIds),
       deletedHistoryIds: structuredClone(state.deletedHistoryIds)
     };
     const deletedName = item.name;
@@ -1621,15 +1893,15 @@ document.getElementById("detail-content").addEventListener("click", (e) => {
     return;
   }
   if (e.target.closest("#detail-toggle-need")) {
-    item.needsBuying = !item.needsBuying;
+    item.needsAction = !item.needsAction;
     item.updatedAt = nowISO();
     saveData();
     renderDetailSheet();
     render();
     return;
   }
-  if (e.target.closest("#detail-record-bought")) {
-    openBoughtSheet(item.id);
+  if (e.target.closest("#detail-record-action")) {
+    openActionSheet(item.id);
     return;
   }
   const delHistBtn = e.target.closest("[data-delete-history]");
@@ -1637,9 +1909,11 @@ document.getElementById("detail-content").addEventListener("click", (e) => {
     const ts = nowISO();
     state.undoSnapshot = {
       categories: structuredClone(state.categories),
+      changeCategories: structuredClone(state.changeCategories),
       items: structuredClone(state.items),
       deletedItemIds: structuredClone(state.deletedItemIds),
       deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+      deletedChangeCategoryIds: structuredClone(state.deletedChangeCategoryIds),
       deletedHistoryIds: structuredClone(state.deletedHistoryIds)
     };
     const entryId = delHistBtn.dataset.deleteHistory;
@@ -1664,7 +1938,7 @@ document.getElementById("detail-content").addEventListener("submit", (e) => {
   item.name = newName;
   item.categoryId = document.getElementById("edit-item-category").value;
   item.isRecurring = state.detailEditRecurring;
-  if (item.isRecurring) item.needsBuying = true;
+  if (item.isRecurring) item.needsAction = true;
   item.note = document.getElementById("edit-item-note").value.trim();
   item.updatedAt = nowISO();
 
@@ -1675,6 +1949,10 @@ document.getElementById("detail-content").addEventListener("submit", (e) => {
 });
 
 document.getElementById("categories-sheet").addEventListener("click", (e) => {
+  const kind = state.manageKind;
+  const list = categoriesFor(kind);
+  const saveFlag = kind === "change" ? { markChangeCategoriesChanged: true } : { markBuyCategoriesChanged: true };
+
   const swatch = e.target.closest("[data-swatch-action]");
   if (swatch) {
     const action = swatch.dataset.swatchAction;
@@ -1694,12 +1972,12 @@ document.getElementById("categories-sheet").addEventListener("click", (e) => {
   if (moveBtn && !moveBtn.disabled) {
     const id = moveBtn.dataset.catMove;
     const delta = Number(moveBtn.dataset.delta);
-    const idx = state.categories.findIndex((c) => c.id === id);
+    const idx = list.findIndex((c) => c.id === id);
     const nextIdx = idx + delta;
-    if (idx >= 0 && nextIdx >= 0 && nextIdx < state.categories.length) {
-      const [moved] = state.categories.splice(idx, 1);
-      state.categories.splice(nextIdx, 0, moved);
-      saveData({ markCategoriesChanged: true });
+    if (idx >= 0 && nextIdx >= 0 && nextIdx < list.length) {
+      const [moved] = list.splice(idx, 1);
+      list.splice(nextIdx, 0, moved);
+      saveData(saveFlag);
       renderCategoriesSheet();
       render();
     }
@@ -1708,7 +1986,7 @@ document.getElementById("categories-sheet").addEventListener("click", (e) => {
 
   const editBtn = e.target.closest("[data-cat-edit]");
   if (editBtn) {
-    const cat = getCategory(editBtn.dataset.catEdit);
+    const cat = getCategory(kind, editBtn.dataset.catEdit);
     if (cat) {
       state.deletingCategoryId = null;
       state.editingCategoryId = cat.id;
@@ -1732,13 +2010,13 @@ document.getElementById("categories-sheet").addEventListener("click", (e) => {
     const input = document.getElementById(`cat-edit-input-${catId}`);
     const trimmed = input ? input.value.trim() : "";
     if (!trimmed) return;
-    const cat = state.categories.find((c) => c.id === catId);
+    const cat = list.find((c) => c.id === catId);
     if (cat) {
       cat.name = trimmed;
       cat.color = state.editingCategoryColor;
       cat.updatedAt = nowISO();
       state.editingCategoryId = null;
-      saveData({ markCategoriesChanged: true });
+      saveData(saveFlag);
       renderCategoriesSheet();
       render();
     }
@@ -1748,13 +2026,13 @@ document.getElementById("categories-sheet").addEventListener("click", (e) => {
   const delBtn = e.target.closest("[data-cat-delete]");
   if (delBtn && !delBtn.disabled) {
     const catId = delBtn.dataset.catDelete;
-    if (state.categories.length <= 1) return;
-    const count = state.items.filter((i) => i.categoryId === catId).length;
+    if (list.length <= 1) return;
+    const count = state.items.filter((i) => i.kind === kind && i.categoryId === catId).length;
     if (count === 0) {
-      state.deletedCategoryIds[catId] = nowISO();
-      state.categories = state.categories.filter((c) => c.id !== catId);
+      deletedCategoryMapFor(kind)[catId] = nowISO();
+      setCategoriesFor(kind, list.filter((c) => c.id !== catId));
       if (state.category === catId) state.category = "all";
-      saveData({ markCategoriesChanged: true });
+      saveData(saveFlag);
       renderCategoriesSheet();
       render();
     } else {
@@ -1774,21 +2052,21 @@ document.getElementById("categories-sheet").addEventListener("click", (e) => {
   const confirmDelBtn = e.target.closest("[data-cat-del-confirm]");
   if (confirmDelBtn) {
     const catId = confirmDelBtn.dataset.catDelConfirm;
-    if (state.categories.length <= 1) return;
+    if (list.length <= 1) return;
     const ts = nowISO();
     const select = document.getElementById(`cat-reassign-${catId}`);
-    const targetId = select ? select.value : state.categories.find((c) => c.id !== catId).id;
+    const targetId = select ? select.value : list.find((c) => c.id !== catId).id;
     state.items.forEach((item) => {
-      if (item.categoryId === catId) {
+      if (item.kind === kind && item.categoryId === catId) {
         item.categoryId = targetId;
         item.updatedAt = ts;
       }
     });
-    state.deletedCategoryIds[catId] = ts;
-    state.categories = state.categories.filter((c) => c.id !== catId);
+    deletedCategoryMapFor(kind)[catId] = ts;
+    setCategoriesFor(kind, list.filter((c) => c.id !== catId));
     if (state.category === catId) state.category = "all";
     state.deletingCategoryId = null;
-    saveData({ markCategoriesChanged: true });
+    saveData(saveFlag);
     renderCategoriesSheet();
     render();
   }
@@ -1806,8 +2084,8 @@ document.getElementById("open-add-btn").addEventListener("click", openAddSheet);
 document.getElementById("close-add-btn").addEventListener("click", closeAddSheet);
 document.getElementById("open-categories-btn").addEventListener("click", openCategoriesSheet);
 document.getElementById("close-categories-btn").addEventListener("click", closeCategoriesSheet);
-document.getElementById("close-bought-btn").addEventListener("click", closeBoughtSheet);
-document.getElementById("cancel-bought-btn").addEventListener("click", closeBoughtSheet);
+document.getElementById("close-action-btn").addEventListener("click", closeActionSheet);
+document.getElementById("cancel-action-btn").addEventListener("click", closeActionSheet);
 document.getElementById("type-onetime-btn").addEventListener("click", () => setAddType(false));
 document.getElementById("type-recurring-btn").addEventListener("click", () => setAddType(true));
 
@@ -1824,15 +2102,16 @@ document.getElementById("inline-cat-create-btn").addEventListener("click", () =>
   const input = document.getElementById("inline-cat-name");
   const name = input.value.trim();
   if (!name) return;
+  const kind = state.addKind;
   const newCat = {
     id: makeId("cat"),
     name,
     color: state.inlineCategoryColor,
     updatedAt: nowISO()
   };
-  state.categories.push(newCat);
-  saveData({ markCategoriesChanged: true });
-  populateCategorySelect("new-category", newCat.id);
+  categoriesFor(kind).push(newCat);
+  saveData(kind === "change" ? { markChangeCategoriesChanged: true } : { markBuyCategoriesChanged: true });
+  populateCategorySelect("new-category", kind, newCat.id);
   input.value = "";
   document.getElementById("inline-cat-box").classList.add("hidden");
   render();
@@ -1843,65 +2122,70 @@ document.getElementById("cat-add-form").addEventListener("submit", (e) => {
   const input = document.getElementById("cat-new-name");
   const name = input.value.trim();
   if (!name) return;
-  state.categories.push({
+  const kind = state.manageKind;
+  categoriesFor(kind).push({
     id: makeId("cat"),
     name,
     color: state.newCategoryColor,
     updatedAt: nowISO()
   });
   input.value = "";
-  saveData({ markCategoriesChanged: true });
+  saveData(kind === "change" ? { markChangeCategoriesChanged: true } : { markBuyCategoriesChanged: true });
   renderCategoriesSheet();
   render();
 });
 
-document.getElementById("bought-form").addEventListener("submit", (e) => {
+document.getElementById("action-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  const item = state.items.find((x) => x.id === state.boughtItemId);
+  const item = state.items.find((x) => x.id === state.actionItemId);
   if (!item) return;
 
-  const date = document.getElementById("bought-date").value || todayISO();
-  const note = document.getElementById("bought-note").value.trim();
+  const date = document.getElementById("action-date").value || todayISO();
+  const note = document.getElementById("action-note").value.trim();
 
   state.undoSnapshot = {
     categories: structuredClone(state.categories),
+    changeCategories: structuredClone(state.changeCategories),
     items: structuredClone(state.items),
     deletedItemIds: structuredClone(state.deletedItemIds),
     deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+    deletedChangeCategoryIds: structuredClone(state.deletedChangeCategoryIds),
     deletedHistoryIds: structuredClone(state.deletedHistoryIds)
   };
   item.history.push({ id: makeId("h"), date, note });
   item.history.sort((a, b) => b.date.localeCompare(a.date));
   item.note = note;
-  item.needsBuying = item.isRecurring ? true : false;
+  item.needsAction = item.isRecurring ? true : false;
   item.updatedAt = nowISO();
 
   saveData();
-  closeBoughtSheet();
+  closeActionSheet();
   if (state.selectedItemId === item.id) renderDetailSheet();
   render();
-  showUndoToast(`Saved "${item.name}" · ${formatDate(date)}`);
+  showUndoToast(`${actionVerb(item.kind)} "${item.name}" · ${formatDate(date)}`);
 });
 
 document.getElementById("add-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const name = document.getElementById("new-name").value.trim();
   if (!name) return;
+  const kind = state.addKind;
   const categoryId = document.getElementById("new-category").value;
   const note = document.getElementById("new-note").value.trim();
 
   state.items.unshift({
     id: makeId("item"),
+    kind,
     name,
     categoryId,
     isRecurring: state.addRecurring,
-    needsBuying: true,
+    needsAction: true,
     note,
     updatedAt: nowISO(),
     history: []
   });
 
-  state.tab = "to-buy";
+  state.tab = kind === "change" ? "to-change" : "to-buy";
   state.category = "all";
   saveData();
   closeAddSheet();
@@ -1972,12 +2256,12 @@ document.getElementById("sync-disconnect-btn").addEventListener("click", () => {
   renderSyncUI();
 });
 
-["detail-sheet", "categories-sheet", "bought-sheet", "add-sheet", "sync-sheet"].forEach((sheetId) => {
+["detail-sheet", "categories-sheet", "action-sheet", "add-sheet", "sync-sheet"].forEach((sheetId) => {
   document.getElementById(sheetId).addEventListener("click", (e) => {
     if (e.target.id !== sheetId) return;
     if (sheetId === "detail-sheet") closeDetail();
     if (sheetId === "categories-sheet") closeCategoriesSheet();
-    if (sheetId === "bought-sheet") closeBoughtSheet();
+    if (sheetId === "action-sheet") closeActionSheet();
     if (sheetId === "add-sheet") closeAddSheet();
     if (sheetId === "sync-sheet") closeSyncSheet();
   });

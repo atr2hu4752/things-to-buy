@@ -112,6 +112,19 @@
         <span>To Buy</span>
       </button>
 
+      <button type="button" data-tab="to-change" class="tab-btn">
+        <span class="tab-icon-wrap">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" stroke-linecap="round" stroke-linejoin="round"></path>
+            <path d="M3 3v5h5" stroke-linecap="round" stroke-linejoin="round"></path>
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" stroke-linecap="round" stroke-linejoin="round"></path>
+            <path d="M16 16h5v5" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+          <span id="to-change-badge" class="tab-badge hidden">0</span>
+        </span>
+        <span>To Change</span>
+      </button>
+
       <button type="button" data-tab="all-items" class="tab-btn">
         <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <rect x="3" y="4" width="7" height="7" rx="1.5"></rect>
@@ -139,34 +152,34 @@
       </div>
     </div>
 
-    <!-- 2. Record Purchase ("Bought") Sheet -->
-    <div id="bought-sheet" class="sheet-backdrop z-high hidden" role="dialog" aria-modal="true" aria-label="Record purchase">
+    <!-- 2. Record Action ("Bought" / "Changed") Sheet -->
+    <div id="action-sheet" class="sheet-backdrop z-high hidden" role="dialog" aria-modal="true" aria-label="Record action">
       <div class="sheet-panel">
         <div class="sheet-handle"></div>
         <div class="sheet-header">
           <div>
-            <h2 class="sheet-title">Record Purchase</h2>
-            <p id="bought-item-subtitle" class="sheet-subtitle"></p>
+            <h2 id="action-sheet-title" class="sheet-title">Record Purchase</h2>
+            <p id="action-item-subtitle" class="sheet-subtitle"></p>
           </div>
-          <button id="close-bought-btn" type="button" class="sheet-muted-btn">Cancel</button>
+          <button id="close-action-btn" type="button" class="sheet-muted-btn">Cancel</button>
         </div>
 
-        <form id="bought-form" class="form-stack sheet-scroll">
+        <form id="action-form" class="form-stack sheet-scroll">
           <div>
-            <label for="bought-date" class="field-label">Purchase Date</label>
-            <input id="bought-date" type="date" required class="field-input" />
+            <label id="action-date-label" for="action-date" class="field-label">Purchase Date</label>
+            <input id="action-date" type="date" required class="field-input" />
           </div>
 
           <div>
-            <label for="bought-note" class="field-label">Note / Remarks</label>
-            <input id="bought-note" type="text" placeholder="Brand, store, price, or remarks" class="field-input" />
+            <label for="action-note" class="field-label">Note / Remarks</label>
+            <input id="action-note" type="text" placeholder="Brand, model, store, or remarks" class="field-input" />
           </div>
 
-          <div id="bought-behavior-hint" class="hint-box"></div>
+          <div id="action-behavior-hint" class="hint-box"></div>
 
           <div class="btn-row-2">
-            <button id="cancel-bought-btn" type="button" class="btn-secondary">Cancel</button>
-            <button type="submit" class="btn-primary">Save Purchase</button>
+            <button id="cancel-action-btn" type="button" class="btn-secondary">Cancel</button>
+            <button id="action-submit-btn" type="submit" class="btn-primary">Save Purchase</button>
           </div>
         </form>
       </div>
@@ -177,7 +190,7 @@
       <div class="sheet-panel">
         <div class="sheet-handle"></div>
         <div class="sheet-header">
-          <h2 class="sheet-title">New Item</h2>
+          <h2 id="add-sheet-title" class="sheet-title">New To Buy Item</h2>
           <button id="close-add-btn" type="button" class="sheet-muted-btn">Cancel</button>
         </div>
 
@@ -207,7 +220,7 @@
           </div>
 
           <div>
-            <span class="field-label">Purchase Type</span>
+            <span class="field-label">Frequency</span>
             <div class="segmented">
               <button id="type-onetime-btn" type="button" class="seg-btn active">One-time</button>
               <button id="type-recurring-btn" type="button" class="seg-btn">Recurring</button>
@@ -216,10 +229,10 @@
 
           <div>
             <label for="new-note" class="field-label">Note / Remarks (optional)</label>
-            <input id="new-note" type="text" placeholder="Brand, size, or store" class="field-input" />
+            <input id="new-note" type="text" placeholder="Brand, model, size, or store" class="field-input" />
           </div>
 
-          <button type="submit" class="btn-primary">Add to To Buy</button>
+          <button id="add-submit-btn" type="submit" class="btn-primary">Add to To Buy</button>
         </form>
       </div>
     </div>
@@ -231,7 +244,7 @@
         <div class="sheet-header">
           <div>
             <h2 class="sheet-title">Manage Categories</h2>
-            <p class="sheet-subtitle">Add, rename, recolor, reorder, or delete</p>
+            <p id="categories-sheet-subtitle" class="sheet-subtitle">To Buy categories</p>
           </div>
           <button id="close-categories-btn" type="button" class="sheet-link-btn">Done</button>
         </div>
