@@ -21,16 +21,7 @@ const CATEGORY_COLORS = {
 const COLOR_KEYS = Object.keys(CATEGORY_COLORS);
 
 const DEFAULT_CATEGORIES = [
-  { id: "alice", name: "Alice", color: "blue" },
-  { id: "ellyn", name: "Ellyn", color: "pink" },
-  { id: "clothing", name: "Clothing", color: "purple" },
-  { id: "pharmacy", name: "Pharmacy / Mannings", color: "teal" },
-  { id: "hktvmall", name: "HKTVmall", color: "orange" },
-  { id: "supermarket", name: "Supermarket", color: "green" },
-  { id: "ikea", name: "Ikea", color: "indigo" },
-  { id: "homegoods", name: "家品", color: "blue" },
-  { id: "electronics", name: "電器", color: "red" },
-  { id: "stationery", name: "文房", color: "purple" }
+  { id: "general", name: "General", color: "blue" }
 ];
 
 const DEFAULT_CHANGE_CATEGORIES = [
