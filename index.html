@@ -50,6 +50,19 @@
           </button>
 
           <button
+            id="open-batch-btn"
+            type="button"
+            class="icon-btn"
+            title="Batch Log (AI &amp; Multi-Select)"
+            aria-label="Batch Log"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3z" stroke-linejoin="round"></path>
+              <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" stroke-linejoin="round"></path>
+            </svg>
+          </button>
+
+          <button
             id="open-categories-btn"
             type="button"
             class="icon-btn"
@@ -93,6 +106,18 @@
 
     <!-- Main Scrollable Content -->
     <main id="app-body" class="app-body"></main>
+
+    <!-- Multi-Select Floating Bar -->
+    <div id="multi-select-bar" class="multi-select-bar hidden" role="region" aria-label="Batch selection">
+      <div class="multi-select-left">
+        <span id="multi-select-count" class="multi-select-count">0 selected</span>
+        <button id="multi-select-clear-btn" type="button" class="sheet-muted-btn">Clear</button>
+      </div>
+      <div class="multi-select-right">
+        <button id="multi-select-cancel-btn" type="button" class="mini-text-btn">Cancel</button>
+        <button id="multi-select-confirm-btn" type="button" class="bought-btn">Log Bought →</button>
+      </div>
+    </div>
 
     <!-- Undo Toast -->
     <div id="undo-toast" class="undo-toast hidden" role="status" aria-live="polite">
@@ -347,6 +372,76 @@
               <li>Paste the token on your <strong>first device</strong> (e.g. iPhone) and tap <strong>Connect &amp; Sync</strong>, then paste the same token on your <strong>other device</strong> (it will auto-find your private Gist).</li>
             </ol>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6. Batch Log (AI Natural Language & Multi-Select) Sheet -->
+    <div id="batch-sheet" class="sheet-backdrop z-high hidden" role="dialog" aria-modal="true" aria-label="Batch log">
+      <div class="sheet-panel">
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <div>
+            <h2 id="batch-sheet-title" class="sheet-title">Batch Log</h2>
+            <p id="batch-sheet-subtitle" class="sheet-subtitle">Update multiple items at once</p>
+          </div>
+          <button id="close-batch-btn" type="button" class="sheet-muted-btn">Cancel</button>
+        </div>
+
+        <div class="sheet-scroll form-stack">
+          <div id="batch-mode-switcher" class="segmented">
+            <button id="batch-mode-ai-btn" type="button" class="seg-btn active">AI Natural Language</button>
+            <button id="batch-mode-select-btn" type="button" class="seg-btn">Pick on List</button>
+          </div>
+
+          <div id="batch-ai-section" class="form-stack">
+            <div class="ai-status-row">
+              <span id="ai-key-status" class="ai-status-text">Local match · Add Gemini key for smart AI</span>
+              <button id="toggle-ai-config-btn" type="button" class="sheet-link-btn">AI Key</button>
+            </div>
+
+            <div id="ai-config-box" class="inline-cat-box hidden" style="margin-top:0;">
+              <div class="field-label-row" style="margin-bottom:0;">
+                <label for="ai-api-key" class="field-label">Gemini API Key (optional)</label>
+                <button id="toggle-ai-key-vis" type="button" class="sheet-link-btn">Show</button>
+              </div>
+              <input
+                id="ai-api-key"
+                type="password"
+                placeholder="AIza..."
+                autocomplete="off"
+                spellcheck="false"
+                class="compact-input"
+              />
+              <div class="inline-row" style="justify-content: space-between;">
+                <div class="inline-row">
+                  <button id="ai-key-save-btn" type="button" class="compact-btn">Save Key</button>
+                  <button id="ai-key-clear-btn" type="button" class="mini-text-btn hidden">Remove</button>
+                </div>
+                <span class="sheet-subtitle" style="margin:0;">gemini-2.5-flash</span>
+              </div>
+              <p class="sheet-subtitle" style="margin:0;">Stored only on this device. Free key from aistudio.google.com/apikey.</p>
+            </div>
+
+            <div>
+              <label for="ai-batch-input" class="field-label">Describe what you bought or changed (or paste an order)</label>
+              <textarea
+                id="ai-batch-input"
+                rows="3"
+                placeholder="e.g., Bought coffee beans, milk, and paper towels today (note: supermarket)"
+                class="field-textarea"
+              ></textarea>
+            </div>
+
+            <div class="inline-row" style="justify-content: space-between;">
+              <button id="ai-clear-input-btn" type="button" class="mini-text-btn">Clear</button>
+              <button id="ai-parse-btn" type="button" class="compact-btn">Parse</button>
+            </div>
+
+            <div id="batch-ai-feedback" class="sync-feedback hidden"></div>
+          </div>
+
+          <div id="batch-preview-area" class="form-stack"></div>
         </div>
       </div>
     </div>

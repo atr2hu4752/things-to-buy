@@ -74,7 +74,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font-family: inherit;
   color: inherit;
 }
@@ -92,7 +93,8 @@ button:disabled {
 }
 
 input,
-select {
+select,
+textarea {
   font-size: 16px;
 }
 
@@ -228,7 +230,7 @@ select {
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -1189,4 +1191,164 @@ select {
   background: var(--surface);
   border: 1px solid var(--border-subtle);
   color: var(--text);
+}
+
+/* Batch Log & Multi-Select */
+.field-textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  outline: none;
+  resize: vertical;
+  min-height: 76px;
+  line-height: 1.4;
+}
+
+.field-textarea:focus {
+  border-color: var(--primary);
+}
+
+.field-textarea::placeholder {
+  color: var(--placeholder);
+}
+
+.ai-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.ai-status-text {
+  font-size: 12px;
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.multi-select-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--primary);
+  font-size: 12px;
+}
+
+.multi-select-bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(64px + max(10px, env(safe-area-inset-bottom)));
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--primary);
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.18);
+}
+
+.multi-select-left,
+.multi-select-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.multi-select-count {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.item-card.is-selected {
+  border-color: var(--primary);
+  background: rgba(var(--cat-blue), 0.06);
+}
+
+.select-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.select-check.checked {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-fg);
+}
+
+.batch-date-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.batch-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.batch-preview-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--primary);
+  text-align: left;
+}
+
+.batch-preview-card.is-unchecked {
+  border-color: var(--border-subtle);
+  opacity: 0.55;
+}
+
+.batch-chip {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.clears-alert-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(var(--cat-orange), 0.16);
+  border: 1px solid rgba(var(--cat-orange), 0.35);
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: 600;
 }

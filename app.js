@@ -1,6 +1,8 @@
 const STORAGE_KEY = "things_to_buy_v1";
 const SYNC_STORAGE_KEY = "things_to_buy_sync_v1";
 const SORT_STORAGE_KEY = "things_to_buy_sort_v1";
+const AI_STORAGE_KEY = "things_to_buy_ai_v1";
+const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
 const SYNC_FILENAME = "things-to-buy-data.json";
 const SYNC_DESCRIPTION = "Things to Buy App — Private Sync Data";
 const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -33,6 +35,15 @@ function todayISO() {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, "0");
   const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function shiftTodayISO(deltaDays) {
+  const dt = new Date();
+  dt.setDate(dt.getDate() + deltaDays);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const d = String(dt.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
 
@@ -199,8 +210,37 @@ function saveSortMode() {
   }
 }
 
+function loadAiConfig() {
+  try {
+    const raw = localStorage.getItem(AI_STORAGE_KEY);
+    if (!raw) return { apiKey: "", model: DEFAULT_GEMINI_MODEL };
+    const parsed = JSON.parse(raw);
+    return {
+      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
+      model: typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : DEFAULT_GEMINI_MODEL
+    };
+  } catch {
+    return { apiKey: "", model: DEFAULT_GEMINI_MODEL };
+  }
+}
+
+function saveAiConfig() {
+  try {
+    localStorage.setItem(
+      AI_STORAGE_KEY,
+      JSON.stringify({
+        apiKey: state.ai.apiKey,
+        model: state.ai.model
+      })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 const persisted = loadPersistedData();
 const persistedSync = loadSyncConfig();
+const persistedAi = loadAiConfig();
 
 const state = {
   tab: "to-buy",
@@ -234,8 +274,17 @@ const state = {
   deletingCategoryId: null,
   newCategoryColor: "blue",
   inlineCategoryColor: "blue",
+  multiSelectMode: false,
+  selectedBatchIds: [],
+  batchSheetSource: "ai",
+  batchDraft: null,
   undoSnapshot: null,
   undoTimer: null,
+  ai: {
+    apiKey: persistedAi.apiKey,
+    model: persistedAi.model || DEFAULT_GEMINI_MODEL,
+    inFlight: false
+  },
   sync: {
     token: persistedSync.token,
     gistId: persistedSync.gistId,
@@ -652,6 +701,25 @@ function renderHeaderAndTabs() {
     sortLabel.textContent = SORT_LABELS[state.sortBy] || "Oldest";
   }
 
+  const batchBtn = document.getElementById("open-batch-btn");
+  if (batchBtn) {
+    batchBtn.classList.toggle("hidden", state.tab === "history");
+    batchBtn.classList.toggle("active", state.multiSelectMode);
+  }
+
+  const multiBar = document.getElementById("multi-select-bar");
+  const showMultiBar = state.multiSelectMode && (state.tab === "to-buy" || state.tab === "to-change");
+  if (multiBar) {
+    multiBar.classList.toggle("hidden", !showMultiBar);
+    if (showMultiBar) {
+      const selCount = state.selectedBatchIds.length;
+      document.getElementById("multi-select-count").textContent = `${selCount} selected`;
+      const confirmBtn = document.getElementById("multi-select-confirm-btn");
+      confirmBtn.disabled = selCount === 0;
+      confirmBtn.textContent = `Log ${selCount ? selCount + " " : ""}${state.tab === "to-change" ? "Changed" : "Bought"} →`;
+    }
+  }
+
   renderSyncUI();
 }
 
@@ -708,6 +776,31 @@ function renderActionRow(item) {
   const rgb = categoryRgbVar(item.kind, item.categoryId);
   const btnText = actionVerb(item.kind);
   const overdueIcon = isItemOverdue(item) ? overdueSvg(item.alertDays) : "";
+
+  if (state.multiSelectMode) {
+    const selected = state.selectedBatchIds.includes(item.id);
+    return `
+      <div class="item-card ${selected ? "is-selected" : ""}" data-batch-toggle="${escapeHTML(item.id)}">
+        <div class="inline-row" style="gap:10px; min-width:0; flex:1;">
+          <span class="select-check ${selected ? "checked" : ""}" aria-hidden="true">
+            ${selected ? `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4L19 7" stroke-linecap="round" stroke-linejoin="round"></path></svg>` : ""}
+          </span>
+          <div class="item-main">
+            <div class="item-line1">
+              <span class="cat-dot" style="--cat-rgb: ${rgb};"></span>
+              <span class="item-name">${escapeHTML(item.name)}</span>
+            </div>
+            <div class="item-line2">${renderCompactLine2(item)}</div>
+          </div>
+        </div>
+        <div class="item-actions">
+          ${overdueIcon}
+          ${item.isRecurring ? RECURRING_SVG : ""}
+        </div>
+      </div>
+    `;
+  }
+
   return `
     <div class="item-card" data-open-detail="${escapeHTML(item.id)}">
       <div class="item-main">
@@ -830,11 +923,22 @@ function renderActiveListView(kind, collapseKey) {
     .sort(compareItems);
 
   const label = kind === "change" ? "To Change" : "To Buy";
+  const multiBanner = state.multiSelectMode
+    ? `<div class="multi-select-banner">
+         <span style="font-weight:600;">Tap items to select</span>
+         <div class="inline-row" style="gap:10px;">
+           <button type="button" data-batch-switch-ai="true" class="sheet-link-btn" style="padding:0;">Switch to AI</button>
+           <button type="button" data-batch-exit-select="true" class="sheet-muted-btn" style="padding:0;">Cancel</button>
+         </div>
+       </div>`
+    : "";
+
   if (!filtered.length) {
     const desc = state.searchQuery.trim()
       ? `No items match "${escapeHTML(state.searchQuery.trim())}".`
       : `Nothing left on ${label}${state.category !== "all" ? ` in ${escapeHTML(categoryName(kind, state.category))}` : ""}.`;
     return `
+      ${multiBanner}
       <div class="empty-card">
         <div class="empty-icon">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
@@ -848,10 +952,10 @@ function renderActiveListView(kind, collapseKey) {
   }
 
   if (state.category === "all" && !state.searchQuery.trim()) {
-    return renderGroupedSections(collapseKey, kind, filtered, renderActionRow);
+    return `${multiBanner}${renderGroupedSections(collapseKey, kind, filtered, renderActionRow)}`;
   }
 
-  return `<div class="list-stack">${filtered.map(renderActionRow).join("")}</div>`;
+  return `${multiBanner}<div class="list-stack">${filtered.map(renderActionRow).join("")}</div>`;
 }
 
 function renderAllItemsView() {
@@ -1227,6 +1331,448 @@ function openActionSheet(id) {
 function closeActionSheet() {
   state.actionItemId = null;
   document.getElementById("action-sheet").classList.add("hidden");
+}
+
+const BATCH_STOP_WORDS = new Set([
+  "the", "and", "or", "pack", "with", "for", "from", "at", "today", "yesterday",
+  "bought", "purchased", "got", "changed", "replaced", "some", "item", "items", "also", "then"
+]);
+
+function categoryKeywordsFor(kind, categoryId) {
+  const name = categoryName(kind, categoryId).toLowerCase();
+  return name
+    .split(/[\/,&()]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+}
+
+function parseBatchLocally(rawText) {
+  const text = String(rawText || "").trim();
+  let date = todayISO();
+  if (/\byesterday\b|昨天/i.test(text)) {
+    date = shiftTodayISO(-1);
+  } else if (/\b(?:2|two)\s+days?\s+ago\b|前天/i.test(text)) {
+    date = shiftTodayISO(-2);
+  } else {
+    const agoMatch = text.match(/\b(\d{1,2})\s+days?\s+ago\b/i);
+    if (agoMatch) {
+      date = shiftTodayISO(-Number(agoMatch[1]));
+    } else {
+      const isoMatch = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+      if (isoMatch) date = isoMatch[1];
+    }
+  }
+
+  let note = "";
+  const noteMatch = text.match(/(?:note|remark|remarks|備註)\s*[:：-]\s*([^.;\n]+)/i);
+  if (noteMatch) {
+    note = noteMatch[1].trim();
+  }
+
+  const allCats = [...state.categories, ...state.changeCategories];
+  const mentionedCatWords = new Set();
+  const textLower = text.toLowerCase();
+  allCats.forEach((cat) => {
+    cat.name
+      .toLowerCase()
+      .split(/[\/,&()]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2)
+      .forEach((kw) => {
+        if (textLower.includes(kw)) mentionedCatWords.add(kw);
+      });
+  });
+
+  if (!note && mentionedCatWords.size > 0) {
+    const fromMatch = text.match(/\b(?:at|from)\s+([a-z0-9\u4e00-\u9fff\s\/.'-]{2,24})/i);
+    if (fromMatch) {
+      const candidate = fromMatch[1].split(/[,.;\n]|(?:\s+and\s+)/i)[0].trim();
+      if (Array.from(mentionedCatWords).some((kw) => candidate.toLowerCase().includes(kw))) {
+        note = candidate;
+      }
+    }
+  }
+
+  let cleaned = text
+    .replace(/(?:note|remark|remarks|備註)\s*[:：-]\s*([^.;\n]+)/gi, " ")
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, " ")
+    .replace(/\b(?:today|yesterday|(?:two|three|\d{1,2})\s+days?\s+ago)\b|昨天|前天|今天|今日/gi, " ");
+
+  mentionedCatWords.forEach((kw) => {
+    const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    cleaned = cleaned.replace(new RegExp(`\\b(?:at|from)\\s+${escaped}\\b`, "gi"), " ");
+  });
+
+  cleaned = cleaned.replace(/^(?:\s*(?:i\s+)?(?:bought|purchased|got|changed|replaced)\s+|我?(?:買了|換了|更換了))/i, " ");
+
+  const hasChanged = /\b(changed|replaced)\b|換了|更換/i.test(text);
+  const hasBought = /\b(bought|purchased|got)\b|買了/i.test(text);
+  const preferredKind = hasChanged && !hasBought ? "change" : (hasBought && !hasChanged ? "buy" : null);
+
+  const chunks = cleaned
+    .split(/[,;\n，、]+|\s+\band\b\s+|和|同/i)
+    .map((c) => c.trim().replace(/^[-—–•.\s]+|[-—–•.\s]+$/g, ""))
+    .filter(Boolean);
+
+  const candidates = preferredKind
+    ? state.items.filter((i) => i.kind === preferredKind)
+    : state.items;
+
+  function scoreItem(item, chunkLower) {
+    const full = item.name.trim().toLowerCase();
+    const stripParens = (s) => s.replace(/[()（）]/g, " ").replace(/\s+/g, " ").trim();
+    const fullClean = stripParens(full);
+    const chunkClean = stripParens(chunkLower);
+    const chunkNoCat = Array.from(mentionedCatWords).reduce(
+      (acc, kw) => acc.replace(kw, " ").replace(/\s+/g, " ").trim(),
+      chunkClean
+    );
+
+    let score = 0;
+    if (chunkLower === full || chunkNoCat === fullClean) {
+      score = 100;
+    } else if (full.length >= 2 && (chunkLower.includes(full) || (chunkNoCat.length >= 2 && fullClean.includes(chunkNoCat)))) {
+      score = 80 + Math.min(full.length, Math.max(chunkNoCat.length, chunkClean.length));
+    } else if (chunkNoCat.length >= 2 && full.includes(chunkNoCat)) {
+      score = 72 + chunkNoCat.length;
+    } else {
+      const itemWords = fullClean.split(/\s+/).filter((w) => w.length >= 2 && !BATCH_STOP_WORDS.has(w));
+      const chunkWords = chunkNoCat.split(/\s+/).filter((w) => w.length >= 2 && !BATCH_STOP_WORDS.has(w));
+      let overlap = 0;
+      chunkWords.forEach((cw) => {
+        if (itemWords.some((iw) => iw === cw || iw.includes(cw) || cw.includes(iw))) overlap++;
+      });
+      if (overlap > 0) score = overlap * 32;
+    }
+
+    if (score > 0) {
+      const catKws = categoryKeywordsFor(item.kind, item.categoryId);
+      if (catKws.some((kw) => chunkLower.includes(kw))) {
+        score += 30;
+      } else if (catKws.some((kw) => mentionedCatWords.has(kw))) {
+        score += 15;
+      }
+      if (!preferredKind && item.kind === (state.tab === "to-change" ? "change" : "buy")) {
+        score += 2;
+      }
+    }
+    return score;
+  }
+
+  const matched = [];
+  const seenIds = new Set();
+  const unmatched = [];
+
+  chunks.forEach((chunk) => {
+    const lower = chunk.toLowerCase();
+    const words = lower.replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w && !BATCH_STOP_WORDS.has(w));
+    if (!words.length && !/[\u4e00-\u9fff]/.test(lower)) return;
+
+    let best = null;
+    let bestScore = 0;
+    candidates.forEach((item) => {
+      const s = scoreItem(item, lower);
+      if (s > bestScore) {
+        bestScore = s;
+        best = item;
+      }
+    });
+
+    if (best && bestScore >= 30) {
+      if (!seenIds.has(best.id)) {
+        seenIds.add(best.id);
+        matched.push({ itemId: best.id, checked: true, dateOverride: null, reason: "" });
+      }
+    } else {
+      unmatched.push(chunk);
+    }
+  });
+
+  return {
+    date,
+    note,
+    source: "local",
+    entries: matched,
+    unmatched
+  };
+}
+
+async function parseBatchWithGemini(rawText) {
+  const catalog = state.items.map((item) => ({
+    id: item.id,
+    kind: item.kind,
+    category: categoryName(item.kind, item.categoryId),
+    name: item.name,
+    note: item.note || ""
+  }));
+
+  const prompt = [
+    `Today's local date is ${todayISO()}. Active tab is "${state.tab}".`,
+    "Match the user's shopping/replacement note to exact items from this JSON catalog.",
+    "Use store/category hints in the user note to resolve duplicate item names across categories.",
+    "Return JSON only with shape:",
+    '{ "date": "YYYY-MM-DD", "note": "optional shared note or empty string", "matches": [{ "itemId": "exact id", "date": "optional YYYY-MM-DD or null", "reason": "short 2-4 word match note" }], "unmatched": ["phrases not in catalog"] }',
+    "Catalog:",
+    JSON.stringify(catalog),
+    "User text:",
+    rawText
+  ].join("\n");
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.ai.model)}:generateContent?key=${encodeURIComponent(state.ai.apiKey)}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: "application/json"
+      }
+    })
+  });
+
+  if (!res.ok) {
+    let errText = `Gemini API error (${res.status})`;
+    try {
+      const errJson = await res.json();
+      if (errJson && errJson.error && errJson.error.message) {
+        errText = errJson.error.message;
+      }
+    } catch {
+      // Ignore parse errors
+    }
+    throw new Error(errText);
+  }
+
+  const json = await res.json();
+  const rawContent = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!rawContent) {
+    throw new Error("Empty response from Gemini.");
+  }
+
+  const parsed = JSON.parse(rawContent);
+  const validItemIds = new Set(state.items.map((i) => i.id));
+  const seen = new Set();
+  const entries = [];
+
+  (Array.isArray(parsed.matches) ? parsed.matches : []).forEach((m) => {
+    if (!m || !validItemIds.has(m.itemId) || seen.has(m.itemId)) return;
+    seen.add(m.itemId);
+    entries.push({
+      itemId: m.itemId,
+      checked: true,
+      dateOverride: typeof m.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(m.date) ? m.date : null,
+      reason: typeof m.reason === "string" ? m.reason : ""
+    });
+  });
+
+  return {
+    date: typeof parsed.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : todayISO(),
+    note: typeof parsed.note === "string" ? parsed.note.trim() : "",
+    source: "gemini",
+    entries,
+    unmatched: Array.isArray(parsed.unmatched) ? parsed.unmatched.filter((u) => typeof u === "string" && u.trim()) : []
+  };
+}
+
+function renderAiKeyStatus() {
+  const statusEl = document.getElementById("ai-key-status");
+  const clearBtn = document.getElementById("ai-key-clear-btn");
+  if (!statusEl || !clearBtn) return;
+  if (state.ai.apiKey) {
+    statusEl.textContent = `Gemini AI ready (${state.ai.model})`;
+    clearBtn.classList.remove("hidden");
+  } else {
+    statusEl.textContent = "Local match · Add Gemini key for smart AI";
+    clearBtn.classList.add("hidden");
+  }
+}
+
+function setBatchAiFeedback(msg, tone = "") {
+  const box = document.getElementById("batch-ai-feedback");
+  if (!box) return;
+  box.classList.remove("hidden", "is-error", "is-ok");
+  if (!msg) {
+    box.classList.add("hidden");
+    box.textContent = "";
+    return;
+  }
+  if (tone === "error") box.classList.add("is-error");
+  if (tone === "ok") box.classList.add("is-ok");
+  box.textContent = msg;
+}
+
+function openBatchSheet(mode = "ai") {
+  state.batchSheetSource = mode;
+  const aiBtn = document.getElementById("batch-mode-ai-btn");
+  const selBtn = document.getElementById("batch-mode-select-btn");
+  aiBtn.classList.toggle("active", mode === "ai");
+  selBtn.classList.toggle("active", mode === "multi-select");
+  document.getElementById("batch-ai-section").classList.toggle("hidden", mode !== "ai");
+  document.getElementById("batch-sheet-subtitle").textContent =
+    mode === "multi-select" ? "Confirm selected items" : "Describe purchases or changes in plain text";
+  document.getElementById("ai-api-key").value = state.ai.apiKey || "";
+  renderAiKeyStatus();
+  renderBatchPreview();
+  document.getElementById("batch-sheet").classList.remove("hidden");
+  if (mode === "ai") {
+    document.getElementById("ai-batch-input").focus();
+  }
+}
+
+function closeBatchSheet() {
+  document.getElementById("batch-sheet").classList.add("hidden");
+}
+
+function enterMultiSelectMode() {
+  if (state.tab !== "to-buy" && state.tab !== "to-change") {
+    state.tab = "to-buy";
+  }
+  state.multiSelectMode = true;
+  closeBatchSheet();
+  render();
+}
+
+function exitMultiSelectMode() {
+  state.multiSelectMode = false;
+  state.selectedBatchIds = [];
+  render();
+}
+
+function openMultiSelectConfirmSheet() {
+  if (!state.selectedBatchIds.length) return;
+  state.batchDraft = {
+    date: todayISO(),
+    note: "",
+    source: "multi-select",
+    entries: state.selectedBatchIds.map((itemId) => ({
+      itemId,
+      checked: true,
+      dateOverride: null,
+      reason: ""
+    })),
+    unmatched: []
+  };
+  openBatchSheet("multi-select");
+}
+
+function renderBatchPreview() {
+  const container = document.getElementById("batch-preview-area");
+  if (!container) return;
+
+  if (!state.batchDraft) {
+    container.innerHTML = `<div class="hint-box">Type or paste what you bought/changed above, or switch to <strong>Pick on List</strong> to select rows directly.</div>`;
+    return;
+  }
+
+  const draft = state.batchDraft;
+  const checkedCount = draft.entries.filter((e) => e.checked).length;
+
+  const rowsHtml = draft.entries.length
+    ? draft.entries
+        .map((entry) => {
+          const item = state.items.find((i) => i.id === entry.itemId);
+          if (!item) return "";
+          const rgb = categoryRgbVar(item.kind, item.categoryId);
+          const overdue = isItemOverdue(item);
+          return `
+            <button
+              type="button"
+              data-batch-draft-toggle="${escapeHTML(item.id)}"
+              class="batch-preview-card ${entry.checked ? "" : "is-unchecked"}"
+            >
+              <div class="inline-row" style="gap:10px; min-width:0; flex:1;">
+                <span class="select-check ${entry.checked ? "checked" : ""}" style="width:18px; height:18px;" aria-hidden="true">
+                  ${entry.checked ? `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4L19 7" stroke-linecap="round" stroke-linejoin="round"></path></svg>` : ""}
+                </span>
+                <div class="item-main">
+                  <div class="item-line1">
+                    <span class="cat-dot" style="--cat-rgb: ${rgb};"></span>
+                    <span class="item-name">${escapeHTML(item.name)}</span>
+                    <span class="kind-tag ${item.kind === "change" ? "is-change" : ""}">${item.kind === "change" ? "To Change" : "To Buy"}</span>
+                    ${overdue ? `<span class="clears-alert-tag">Clears alert</span>` : ""}
+                  </div>
+                  <div class="item-line2">${escapeHTML(categoryName(item.kind, item.categoryId))}${item.note ? ` · ${escapeHTML(item.note)}` : ""}</div>
+                </div>
+              </div>
+            </button>
+          `;
+        })
+        .join("")
+    : `<div class="hint-box">No matching items found. Try wording closer to your item names, add a Gemini API key for smarter matching, or switch to <strong>Pick on List</strong>.</div>`;
+
+  const unmatchedHtml = draft.unmatched.length
+    ? `<div class="hint-box">Unmatched: ${draft.unmatched.map((u) => `<span class="batch-chip">${escapeHTML(u)}</span>`).join(" ")}</div>`
+    : "";
+
+  container.innerHTML = `
+    <div class="batch-date-grid">
+      <div>
+        <label for="batch-date" class="field-label">Log Date</label>
+        <input id="batch-date" type="date" data-batch-field="date" value="${escapeHTML(draft.date || todayISO())}" class="field-input" style="padding:8px 10px;" />
+      </div>
+      <div>
+        <label for="batch-note" class="field-label">Batch Note (optional)</label>
+        <input id="batch-note" type="text" data-batch-field="note" value="${escapeHTML(draft.note || "")}" placeholder="Keeps existing if blank" class="field-input" style="padding:8px 10px;" />
+      </div>
+    </div>
+
+    <div>
+      <div class="field-label">Matched Items (${checkedCount} selected)</div>
+      <div class="batch-preview-list">${rowsHtml}</div>
+      ${unmatchedHtml ? `<div style="margin-top:8px;">${unmatchedHtml}</div>` : ""}
+    </div>
+
+    <div class="${state.batchSheetSource === "multi-select" ? "btn-row-2" : ""}">
+      ${state.batchSheetSource === "multi-select" ? `<button type="button" id="batch-back-btn" class="btn-secondary">← Back</button>` : ""}
+      <button type="button" id="batch-commit-btn" class="btn-primary" ${checkedCount === 0 ? "disabled" : ""}>
+        Confirm &amp; Log ${checkedCount} ${checkedCount === 1 ? "Item" : "Items"}
+      </button>
+    </div>
+  `;
+}
+
+function commitBatchLog() {
+  if (!state.batchDraft) return;
+  const checked = state.batchDraft.entries.filter((e) => e.checked);
+  if (!checked.length) return;
+
+  const fallbackDate = state.batchDraft.date || todayISO();
+  const batchNote = (state.batchDraft.note || "").trim();
+  const ts = nowISO();
+
+  state.undoSnapshot = {
+    categories: structuredClone(state.categories),
+    changeCategories: structuredClone(state.changeCategories),
+    items: structuredClone(state.items),
+    deletedItemIds: structuredClone(state.deletedItemIds),
+    deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+    deletedChangeCategoryIds: structuredClone(state.deletedChangeCategoryIds),
+    deletedHistoryIds: structuredClone(state.deletedHistoryIds)
+  };
+
+  let count = 0;
+  checked.forEach((entry) => {
+    const item = state.items.find((x) => x.id === entry.itemId);
+    if (!item) return;
+    const entryDate = entry.dateOverride || fallbackDate;
+    const entryNote = batchNote || item.note || "";
+    item.history.push({ id: makeId("h"), date: entryDate, note: entryNote });
+    item.history.sort((a, b) => b.date.localeCompare(a.date));
+    if (batchNote) item.note = batchNote;
+    item.needsAction = item.isRecurring ? true : false;
+    item.updatedAt = ts;
+    count++;
+  });
+
+  state.batchDraft = null;
+  state.multiSelectMode = false;
+  state.selectedBatchIds = [];
+  saveData();
+  closeBatchSheet();
+  if (state.selectedItemId) renderDetailSheet();
+  render();
+  showUndoToast(`Logged ${count} ${count === 1 ? "item" : "items"} · ${formatDate(fallbackDate)}`);
 }
 
 function openDetail(id) {
@@ -1828,6 +2374,8 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.tab = btn.dataset.tab;
     state.category = "all";
+    state.multiSelectMode = false;
+    state.selectedBatchIds = [];
     render();
   });
 });
@@ -1892,6 +2440,26 @@ document.getElementById("app-body").addEventListener("click", (e) => {
   const actionBtn = e.target.closest("[data-action-id]");
   if (actionBtn) {
     openActionSheet(actionBtn.dataset.actionId);
+    return;
+  }
+  const batchToggleRow = e.target.closest("[data-batch-toggle]");
+  if (batchToggleRow) {
+    const id = batchToggleRow.dataset.batchToggle;
+    const idx = state.selectedBatchIds.indexOf(id);
+    if (idx >= 0) {
+      state.selectedBatchIds.splice(idx, 1);
+    } else {
+      state.selectedBatchIds.push(id);
+    }
+    render();
+    return;
+  }
+  if (e.target.closest("[data-batch-switch-ai]")) {
+    openBatchSheet("ai");
+    return;
+  }
+  if (e.target.closest("[data-batch-exit-select]")) {
+    exitMultiSelectMode();
     return;
   }
   const toggleNeedBtn = e.target.closest("[data-toggle-need]");
@@ -2360,7 +2928,129 @@ document.getElementById("sync-disconnect-btn").addEventListener("click", () => {
   renderSyncUI();
 });
 
-["detail-sheet", "categories-sheet", "action-sheet", "add-sheet", "sync-sheet"].forEach((sheetId) => {
+document.getElementById("open-batch-btn").addEventListener("click", () => {
+  if (state.multiSelectMode) {
+    exitMultiSelectMode();
+  } else {
+    openBatchSheet("ai");
+  }
+});
+document.getElementById("close-batch-btn").addEventListener("click", closeBatchSheet);
+document.getElementById("batch-mode-ai-btn").addEventListener("click", () => openBatchSheet("ai"));
+document.getElementById("batch-mode-select-btn").addEventListener("click", enterMultiSelectMode);
+document.getElementById("multi-select-clear-btn").addEventListener("click", () => {
+  state.selectedBatchIds = [];
+  render();
+});
+document.getElementById("multi-select-cancel-btn").addEventListener("click", exitMultiSelectMode);
+document.getElementById("multi-select-confirm-btn").addEventListener("click", openMultiSelectConfirmSheet);
+
+document.getElementById("toggle-ai-config-btn").addEventListener("click", () => {
+  document.getElementById("ai-config-box").classList.toggle("hidden");
+});
+document.getElementById("toggle-ai-key-vis").addEventListener("click", () => {
+  const input = document.getElementById("ai-api-key");
+  const btn = document.getElementById("toggle-ai-key-vis");
+  const showing = input.type === "text";
+  input.type = showing ? "password" : "text";
+  btn.textContent = showing ? "Show" : "Hide";
+});
+document.getElementById("ai-key-save-btn").addEventListener("click", () => {
+  state.ai.apiKey = document.getElementById("ai-api-key").value.trim();
+  saveAiConfig();
+  renderAiKeyStatus();
+  document.getElementById("ai-config-box").classList.add("hidden");
+  setBatchAiFeedback(state.ai.apiKey ? "Gemini API key saved on this device." : "Cleared API key; using local match.", state.ai.apiKey ? "ok" : "");
+});
+document.getElementById("ai-key-clear-btn").addEventListener("click", () => {
+  state.ai.apiKey = "";
+  document.getElementById("ai-api-key").value = "";
+  saveAiConfig();
+  renderAiKeyStatus();
+  setBatchAiFeedback("Removed Gemini API key; using local match.");
+});
+document.getElementById("ai-clear-input-btn").addEventListener("click", () => {
+  document.getElementById("ai-batch-input").value = "";
+  state.batchDraft = null;
+  setBatchAiFeedback("");
+  renderBatchPreview();
+  document.getElementById("ai-batch-input").focus();
+});
+document.getElementById("ai-parse-btn").addEventListener("click", async () => {
+  const rawText = document.getElementById("ai-batch-input").value.trim();
+  if (!rawText) {
+    setBatchAiFeedback("Type or paste what you bought or changed first.", "error");
+    return;
+  }
+  const parseBtn = document.getElementById("ai-parse-btn");
+  if (state.ai.apiKey) {
+    state.ai.inFlight = true;
+    parseBtn.disabled = true;
+    parseBtn.textContent = "Parsing…";
+    setBatchAiFeedback("Matching items with Gemini AI…");
+    try {
+      state.batchDraft = await parseBatchWithGemini(rawText);
+      setBatchAiFeedback(`Matched ${state.batchDraft.entries.length} ${state.batchDraft.entries.length === 1 ? "item" : "items"} via Gemini AI.`, "ok");
+    } catch (err) {
+      state.batchDraft = parseBatchLocally(rawText);
+      setBatchAiFeedback(`Gemini failed (${err.message}); used local match instead.`, "error");
+    } finally {
+      state.ai.inFlight = false;
+      parseBtn.disabled = false;
+      parseBtn.textContent = "Parse";
+    }
+  } else {
+    state.batchDraft = parseBatchLocally(rawText);
+    setBatchAiFeedback(
+      state.batchDraft.entries.length
+        ? `Matched ${state.batchDraft.entries.length} ${state.batchDraft.entries.length === 1 ? "item" : "items"} locally.`
+        : "No close local matches found.",
+      state.batchDraft.entries.length ? "ok" : ""
+    );
+  }
+  renderBatchPreview();
+});
+
+document.getElementById("batch-preview-area").addEventListener("click", (e) => {
+  const toggleBtn = e.target.closest("[data-batch-draft-toggle]");
+  if (toggleBtn && state.batchDraft) {
+    const id = toggleBtn.dataset.batchDraftToggle;
+    const entry = state.batchDraft.entries.find((item) => item.itemId === id);
+    if (entry) {
+      entry.checked = !entry.checked;
+      renderBatchPreview();
+    }
+    return;
+  }
+  if (e.target.closest("#batch-back-btn")) {
+    if (state.batchDraft) {
+      state.selectedBatchIds = state.batchDraft.entries.filter((item) => item.checked).map((item) => item.itemId);
+    }
+    closeBatchSheet();
+    state.multiSelectMode = true;
+    render();
+    return;
+  }
+  if (e.target.closest("#batch-commit-btn")) {
+    commitBatchLog();
+  }
+});
+
+document.getElementById("batch-preview-area").addEventListener("input", (e) => {
+  const field = e.target.dataset && e.target.dataset.batchField;
+  if (field && state.batchDraft) {
+    state.batchDraft[field] = e.target.value;
+  }
+});
+
+document.getElementById("batch-preview-area").addEventListener("change", (e) => {
+  const field = e.target.dataset && e.target.dataset.batchField;
+  if (field && state.batchDraft) {
+    state.batchDraft[field] = e.target.value;
+  }
+});
+
+["detail-sheet", "categories-sheet", "action-sheet", "add-sheet", "sync-sheet", "batch-sheet"].forEach((sheetId) => {
   document.getElementById(sheetId).addEventListener("click", (e) => {
     if (e.target.id !== sheetId) return;
     if (sheetId === "detail-sheet") closeDetail();
@@ -2368,6 +3058,7 @@ document.getElementById("sync-disconnect-btn").addEventListener("click", () => {
     if (sheetId === "action-sheet") closeActionSheet();
     if (sheetId === "add-sheet") closeAddSheet();
     if (sheetId === "sync-sheet") closeSyncSheet();
+    if (sheetId === "batch-sheet") closeBatchSheet();
   });
 });
 
