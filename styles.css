@@ -10,6 +10,7 @@
   --primary: #007aff;
   --primary-fg: #ffffff;
   --success: #34c759;
+  --warning: #ff9500;
   --danger: #ff3b30;
   --backdrop: rgba(0, 0, 0, 0.35);
 
@@ -36,6 +37,7 @@
     --primary: #0a84ff;
     --primary-fg: #ffffff;
     --success: #30d158;
+    --warning: #ff9f0a;
     --danger: #ff453a;
     --backdrop: rgba(0, 0, 0, 0.6);
 
@@ -491,6 +493,24 @@ select {
 .recurring-icon {
   color: var(--text-muted);
   flex-shrink: 0;
+}
+
+.overdue-icon {
+  color: var(--warning);
+  flex-shrink: 0;
+}
+
+.overdue-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: rgba(var(--cat-orange), 0.16);
+  border: 1px solid rgba(var(--cat-orange), 0.35);
+  color: var(--warning);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .purchased-icon {
