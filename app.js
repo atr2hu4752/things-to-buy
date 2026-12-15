@@ -4,8 +4,8 @@ const SORT_STORAGE_KEY = "things_to_buy_sort_v1";
 const SYNC_FILENAME = "things-to-buy-data.json";
 const SYNC_DESCRIPTION = "Things to Buy App — Private Sync Data";
 const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const SORT_MODES = ["oldest", "name", "newest"];
-const SORT_LABELS = { oldest: "Oldest", name: "A–Z", newest: "Newest" };
+const SORT_MODES = ["oldest", "alerts", "name", "newest"];
+const SORT_LABELS = { oldest: "Oldest", alerts: "Alerts", name: "A–Z", newest: "Newest" };
 
 const CATEGORY_COLORS = {
   blue: "--cat-blue",
@@ -73,6 +73,12 @@ function normalizeCategoryArray(rawList, fallbackList, updatedAt, fallbackTs) {
     }));
 }
 
+function parseAlertDays(val) {
+  if (val === null || val === undefined || val === "") return null;
+  const num = Math.floor(Number(val));
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
 function normalizePayload(raw, fallbackTime) {
   const defaultTs = fallbackTime || nowISO();
   const categoriesUpdatedAt = typeof raw?.categoriesUpdatedAt === "string" ? raw.categoriesUpdatedAt : (raw?.updatedAt || null);
@@ -109,6 +115,7 @@ function normalizePayload(raw, fallbackTime) {
             categoryId: validIds.has(i.categoryId) ? i.categoryId : fallbackId,
             isRecurring: Boolean(i.isRecurring),
             needsAction,
+            alertDays: parseAlertDays(i.alertDays),
             note: typeof i.note === "string" ? i.note : "",
             updatedAt: typeof i.updatedAt === "string" ? i.updatedAt : (updatedAt || defaultTs),
             history: Array.isArray(i.history)
@@ -469,6 +476,29 @@ function lastActionDate(item) {
   return item.history.length ? item.history[0].date : null;
 }
 
+function isItemOverdue(item, referenceISO = todayISO()) {
+  if (!item || !item.alertDays || item.alertDays <= 0) return false;
+  const last = lastActionDate(item);
+  if (!last) return false;
+  return diffDays(last, referenceISO) >= item.alertDays;
+}
+
+function overdueDaysCount(item, referenceISO = todayISO()) {
+  if (!isItemOverdue(item, referenceISO)) return -Infinity;
+  return diffDays(lastActionDate(item), referenceISO) - item.alertDays;
+}
+
+function overdueSvg(alertDays) {
+  return `
+    <svg class="overdue-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-label="Overdue">
+      <title>Alert: ${alertDays}d+ since last log</title>
+      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" stroke-linejoin="round"></path>
+      <path d="M12 9v4" stroke-linecap="round"></path>
+      <circle cx="12" cy="17" r="1" fill="currentColor" stroke="none"></circle>
+    </svg>
+  `;
+}
+
 function compareByOldestLastAction(a, b) {
   const aLast = lastActionDate(a);
   const bLast = lastActionDate(b);
@@ -479,6 +509,17 @@ function compareByOldestLastAction(a, b) {
 }
 
 function compareItems(a, b) {
+  if (state.sortBy === "alerts") {
+    const aOver = isItemOverdue(a);
+    const bOver = isItemOverdue(b);
+    if (aOver && !bOver) return -1;
+    if (!aOver && bOver) return 1;
+    if (aOver && bOver) {
+      const diff = overdueDaysCount(b) - overdueDaysCount(a);
+      if (diff !== 0) return diff;
+    }
+    return compareByOldestLastAction(a, b);
+  }
   if (state.sortBy === "name") {
     return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
   }
@@ -666,6 +707,7 @@ function renderCompactLine2(item) {
 function renderActionRow(item) {
   const rgb = categoryRgbVar(item.kind, item.categoryId);
   const btnText = actionVerb(item.kind);
+  const overdueIcon = isItemOverdue(item) ? overdueSvg(item.alertDays) : "";
   return `
     <div class="item-card" data-open-detail="${escapeHTML(item.id)}">
       <div class="item-main">
@@ -676,6 +718,7 @@ function renderActionRow(item) {
         <div class="item-line2">${renderCompactLine2(item)}</div>
       </div>
       <div class="item-actions">
+        ${overdueIcon}
         ${item.isRecurring ? RECURRING_SVG : ""}
         <button type="button" class="bought-btn" data-action-id="${escapeHTML(item.id)}">${btnText}</button>
       </div>
@@ -686,10 +729,13 @@ function renderActionRow(item) {
 function renderAllItemsRow(item) {
   const rgb = categoryRgbVar(item.kind, item.categoryId);
   const btnText = actionVerb(item.kind);
+  const overdueIcon = isItemOverdue(item) ? overdueSvg(item.alertDays) : "";
   const controls = item.isRecurring
-    ? `${RECURRING_SVG}
+    ? `${overdueIcon}
+       ${RECURRING_SVG}
        <button type="button" class="bought-btn" data-action-id="${escapeHTML(item.id)}">${btnText}</button>`
-    : `${!item.needsAction ? COMPLETED_SVG : ""}
+    : `${overdueIcon}
+       ${!item.needsAction ? COMPLETED_SVG : ""}
        <button type="button" class="outline-btn ${item.needsAction ? "on-list" : ""}" data-toggle-need="${escapeHTML(item.id)}">
          ${item.needsAction ? "On List" : "+ Re-add"}
        </button>`;
@@ -937,6 +983,10 @@ function renderDetailSheet() {
           </div>
         </div>
         <div>
+          <label for="edit-item-alert-days" class="field-label">Alert after (days, optional)</label>
+          <input id="edit-item-alert-days" type="number" inputmode="numeric" min="1" step="1" value="${item.alertDays || ""}" placeholder="Leave blank for no alert" class="field-input" />
+        </div>
+        <div>
           <label for="edit-item-note" class="field-label">Note / Remarks</label>
           <input id="edit-item-note" type="text" value="${escapeHTML(item.note)}" placeholder="Brand, model, size, or store" class="field-input" />
         </div>
@@ -957,20 +1007,23 @@ function renderDetailSheet() {
 
   const last = lastActionDate(item);
   const rgb = categoryRgbVar(item.kind, item.categoryId);
+  const overdue = isItemOverdue(item);
 
   content.innerHTML = `
     <div class="sheet-header">
       <div style="min-width:0;">
-        <div class="item-line1" style="font-size:12px; color:var(--text-muted);">
+        <div class="item-line1" style="font-size:12px; color:var(--text-muted); flex-wrap:wrap;">
           <span class="cat-dot" style="--cat-rgb: ${rgb};"></span>
           <span>${isChange ? "To Change" : "To Buy"}</span>
           <span>·</span>
           <span>${escapeHTML(categoryName(item.kind, item.categoryId))}</span>
           <span>·</span>
           <span>${item.isRecurring ? "Recurring" : "One-time"}</span>
+          ${item.alertDays ? `<span>·</span><span>Alert ${item.alertDays}d</span>` : ""}
         </div>
         <h2 class="sheet-title" style="margin-top:2px;">${escapeHTML(item.name)}</h2>
         ${item.note ? `<p class="sheet-subtitle">Remarks: ${escapeHTML(item.note)}</p>` : ""}
+        ${overdue ? `<div style="margin-top:6px;"><span class="overdue-badge">${overdueSvg(item.alertDays)} Overdue (${formatElapsedSince(last)} vs ${item.alertDays}d)</span></div>` : ""}
       </div>
       <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
         <button type="button" id="detail-start-edit" class="sheet-link-btn">Edit</button>
@@ -1158,6 +1211,7 @@ function openActionSheet(id) {
   document.getElementById("action-item-subtitle").textContent = `${item.name} · ${categoryName(item.kind, item.categoryId)}`;
   document.getElementById("action-date").value = todayISO();
   document.getElementById("action-note").value = item.note || "";
+  document.getElementById("action-alert-days").value = item.alertDays || "";
   document.getElementById("action-behavior-hint").textContent = isChange
     ? (item.isRecurring
       ? "Recurring — stays on To Change with updated date & remarks."
@@ -1437,7 +1491,10 @@ function mergeAppData(localRaw, remoteRaw) {
 
     if (delAt && delAt >= newestTime) return;
 
-    const winner = rTime > lTime ? rItem : lItem;
+    const winner =
+      rTime > lTime || (rTime === lTime && rItem && lItem && rItem.kind === "change" && lItem.kind !== "change")
+        ? rItem
+        : lItem;
     const kind = winner.kind === "change" ? "change" : "buy";
     const validIds = kind === "change" ? validChangeCatIds : validBuyCatIds;
     const fallbackId = kind === "change" ? fallbackChangeCatId : fallbackBuyCatId;
@@ -1465,6 +1522,7 @@ function mergeAppData(localRaw, remoteRaw) {
       isRecurring: Boolean(winner.isRecurring),
       needsAction: Boolean(winner.needsAction),
       needsBuying: Boolean(winner.needsAction),
+      alertDays: parseAlertDays(winner.alertDays),
       note: winner.note || "",
       updatedAt: newestTime || nowISO(),
       history
@@ -1974,6 +2032,7 @@ document.getElementById("detail-content").addEventListener("submit", (e) => {
   item.categoryId = document.getElementById("edit-item-category").value;
   item.isRecurring = state.detailEditRecurring;
   if (item.isRecurring) item.needsAction = true;
+  item.alertDays = parseAlertDays(document.getElementById("edit-item-alert-days").value);
   item.note = document.getElementById("edit-item-note").value.trim();
   item.updatedAt = nowISO();
 
@@ -2177,6 +2236,7 @@ document.getElementById("action-form").addEventListener("submit", (e) => {
 
   const date = document.getElementById("action-date").value || todayISO();
   const note = document.getElementById("action-note").value.trim();
+  const alertDays = parseAlertDays(document.getElementById("action-alert-days").value);
 
   state.undoSnapshot = {
     categories: structuredClone(state.categories),
@@ -2190,6 +2250,7 @@ document.getElementById("action-form").addEventListener("submit", (e) => {
   item.history.push({ id: makeId("h"), date, note });
   item.history.sort((a, b) => b.date.localeCompare(a.date));
   item.note = note;
+  item.alertDays = alertDays;
   item.needsAction = item.isRecurring ? true : false;
   item.updatedAt = nowISO();
 
@@ -2206,6 +2267,7 @@ document.getElementById("add-form").addEventListener("submit", (e) => {
   if (!name) return;
   const kind = state.addKind;
   const categoryId = document.getElementById("new-category").value;
+  const alertDays = parseAlertDays(document.getElementById("new-alert-days").value);
   const note = document.getElementById("new-note").value.trim();
 
   state.items.unshift({
@@ -2215,6 +2277,7 @@ document.getElementById("add-form").addEventListener("submit", (e) => {
     categoryId,
     isRecurring: state.addRecurring,
     needsAction: true,
+    alertDays,
     note,
     updatedAt: nowISO(),
     history: []
@@ -2325,9 +2388,32 @@ window.addEventListener("offline", () => {
   renderSyncUI();
 });
 
+let swReg = null;
+let lastSwUpdateCheck = 0;
+
 if ("serviceWorker" in navigator) {
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (refreshing) return;
+    refreshing = true;
+    window.location.reload();
+  });
+
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker
+      .register("./sw.js")
+      .then((reg) => {
+        swReg = reg;
+        reg.update().catch(() => {});
+      })
+      .catch(() => {});
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && swReg && Date.now() - lastSwUpdateCheck > 60000) {
+      lastSwUpdateCheck = Date.now();
+      swReg.update().catch(() => {});
+    }
   });
 }
 
