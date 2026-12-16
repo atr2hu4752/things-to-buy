@@ -127,6 +127,7 @@ function normalizePayload(raw, fallbackTime) {
             isRecurring: Boolean(i.isRecurring),
             needsAction,
             alertDays: parseAlertDays(i.alertDays),
+            manualAlert: Boolean(i.manualAlert),
             note: typeof i.note === "string" ? i.note : "",
             updatedAt: typeof i.updatedAt === "string" ? i.updatedAt : (updatedAt || defaultTs),
             history: Array.isArray(i.history)
@@ -532,6 +533,10 @@ function isItemOverdue(item, referenceISO = todayISO()) {
   return diffDays(last, referenceISO) >= item.alertDays;
 }
 
+function isItemAlerted(item, referenceISO = todayISO()) {
+  return Boolean(item && (item.manualAlert || isItemOverdue(item, referenceISO)));
+}
+
 function overdueDaysCount(item, referenceISO = todayISO()) {
   if (!isItemOverdue(item, referenceISO)) return -Infinity;
   return diffDays(lastActionDate(item), referenceISO) - item.alertDays;
@@ -541,6 +546,24 @@ function overdueSvg(alertDays) {
   return `
     <svg class="overdue-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-label="Overdue">
       <title>Alert: ${alertDays}d+ since last log</title>
+      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" stroke-linejoin="round"></path>
+      <path d="M12 9v4" stroke-linecap="round"></path>
+      <circle cx="12" cy="17" r="1" fill="currentColor" stroke="none"></circle>
+    </svg>
+  `;
+}
+
+function alertSvg(item) {
+  const overdue = isItemOverdue(item);
+  let title = "Urgent alert (manual)";
+  if (item.manualAlert && overdue) {
+    title = `Urgent alert · Overdue (${item.alertDays}d+)`;
+  } else if (overdue) {
+    title = item.alertDays ? `Alert: ${item.alertDays}d+ since last log` : "Overdue";
+  }
+  return `
+    <svg class="overdue-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-label="${escapeHTML(title)}">
+      <title>${escapeHTML(title)}</title>
       <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" stroke-linejoin="round"></path>
       <path d="M12 9v4" stroke-linecap="round"></path>
       <circle cx="12" cy="17" r="1" fill="currentColor" stroke="none"></circle>
@@ -559,13 +582,21 @@ function compareByOldestLastAction(a, b) {
 
 function compareItems(a, b) {
   if (state.sortBy === "alerts") {
-    const aOver = isItemOverdue(a);
-    const bOver = isItemOverdue(b);
-    if (aOver && !bOver) return -1;
-    if (!aOver && bOver) return 1;
-    if (aOver && bOver) {
-      const diff = overdueDaysCount(b) - overdueDaysCount(a);
-      if (diff !== 0) return diff;
+    const aAlert = isItemAlerted(a);
+    const bAlert = isItemAlerted(b);
+    if (aAlert && !bAlert) return -1;
+    if (!aAlert && bAlert) return 1;
+    if (aAlert && bAlert) {
+      const manualDiff = (b.manualAlert ? 1 : 0) - (a.manualAlert ? 1 : 0);
+      if (manualDiff !== 0) return manualDiff;
+      const aOver = isItemOverdue(a);
+      const bOver = isItemOverdue(b);
+      if (aOver && !bOver) return -1;
+      if (!aOver && bOver) return 1;
+      if (aOver && bOver) {
+        const diff = overdueDaysCount(b) - overdueDaysCount(a);
+        if (diff !== 0) return diff;
+      }
     }
     return compareByOldestLastAction(a, b);
   }
@@ -713,10 +744,22 @@ function renderHeaderAndTabs() {
     multiBar.classList.toggle("hidden", !showMultiBar);
     if (showMultiBar) {
       const selCount = state.selectedBatchIds.length;
-      document.getElementById("multi-select-count").textContent = `${selCount} selected`;
+      const selectedItems = state.selectedBatchIds
+        .map((id) => state.items.find((i) => i.id === id))
+        .filter(Boolean);
+      const allFlagged = selectedItems.length > 0 && selectedItems.every((i) => Boolean(i.manualAlert));
+
+      document.getElementById("multi-select-count").textContent = `${selCount} sel.`;
+      const alertBtn = document.getElementById("multi-select-alert-btn");
+      const alertLabel = document.getElementById("multi-select-alert-label");
+      if (alertBtn && alertLabel) {
+        alertBtn.disabled = selCount === 0;
+        alertLabel.textContent = allFlagged ? "Clear" : "Alert";
+      }
+
       const confirmBtn = document.getElementById("multi-select-confirm-btn");
       confirmBtn.disabled = selCount === 0;
-      confirmBtn.textContent = `Log ${selCount ? selCount + " " : ""}${state.tab === "to-change" ? "Changed" : "Bought"} →`;
+      confirmBtn.textContent = `Log ${selCount ? selCount + " " : ""}${state.tab === "to-change" ? "Changed" : "Bought"}`;
     }
   }
 
@@ -775,7 +818,7 @@ function renderCompactLine2(item) {
 function renderActionRow(item) {
   const rgb = categoryRgbVar(item.kind, item.categoryId);
   const btnText = actionVerb(item.kind);
-  const overdueIcon = isItemOverdue(item) ? overdueSvg(item.alertDays) : "";
+  const alertIcon = isItemAlerted(item) ? alertSvg(item) : "";
 
   if (state.multiSelectMode) {
     const selected = state.selectedBatchIds.includes(item.id);
@@ -794,7 +837,7 @@ function renderActionRow(item) {
           </div>
         </div>
         <div class="item-actions">
-          ${overdueIcon}
+          ${alertIcon}
           ${item.isRecurring ? RECURRING_SVG : ""}
         </div>
       </div>
@@ -811,7 +854,7 @@ function renderActionRow(item) {
         <div class="item-line2">${renderCompactLine2(item)}</div>
       </div>
       <div class="item-actions">
-        ${overdueIcon}
+        ${alertIcon}
         ${item.isRecurring ? RECURRING_SVG : ""}
         <button type="button" class="bought-btn" data-action-id="${escapeHTML(item.id)}">${btnText}</button>
       </div>
@@ -822,12 +865,12 @@ function renderActionRow(item) {
 function renderAllItemsRow(item) {
   const rgb = categoryRgbVar(item.kind, item.categoryId);
   const btnText = actionVerb(item.kind);
-  const overdueIcon = isItemOverdue(item) ? overdueSvg(item.alertDays) : "";
+  const alertIcon = isItemAlerted(item) ? alertSvg(item) : "";
   const controls = item.isRecurring
-    ? `${overdueIcon}
+    ? `${alertIcon}
        ${RECURRING_SVG}
        <button type="button" class="bought-btn" data-action-id="${escapeHTML(item.id)}">${btnText}</button>`
-    : `${overdueIcon}
+    : `${alertIcon}
        ${!item.needsAction ? COMPLETED_SVG : ""}
        <button type="button" class="outline-btn ${item.needsAction ? "on-list" : ""}" data-toggle-need="${escapeHTML(item.id)}">
          ${item.needsAction ? "On List" : "+ Re-add"}
@@ -1127,12 +1170,32 @@ function renderDetailSheet() {
         </div>
         <h2 class="sheet-title" style="margin-top:2px;">${escapeHTML(item.name)}</h2>
         ${item.note ? `<p class="sheet-subtitle">Remarks: ${escapeHTML(item.note)}</p>` : ""}
-        ${overdue ? `<div style="margin-top:6px;"><span class="overdue-badge">${overdueSvg(item.alertDays)} Overdue (${formatElapsedSince(last)} vs ${item.alertDays}d)</span></div>` : ""}
+        ${(item.manualAlert || overdue) ? `<div style="margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;">
+          ${item.manualAlert ? `<span class="overdue-badge">${alertSvg(item)} Manual Alert</span>` : ""}
+          ${overdue ? `<span class="overdue-badge">${overdueSvg(item.alertDays)} Overdue (${formatElapsedSince(last)} vs ${item.alertDays}d)</span>` : ""}
+        </div>` : ""}
       </div>
       <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
         <button type="button" id="detail-start-edit" class="sheet-link-btn">Edit</button>
         <button type="button" id="detail-done-btn" class="sheet-muted-btn">Done</button>
       </div>
+    </div>
+
+    <div class="detail-alert-card ${item.manualAlert ? "is-on" : ""}">
+      <div class="detail-alert-left">
+        <svg class="${item.manualAlert ? "overdue-icon" : "recurring-icon"}" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" stroke-linejoin="round"></path>
+          <path d="M12 9v4" stroke-linecap="round"></path>
+          <circle cx="12" cy="17" r="1" fill="currentColor" stroke="none"></circle>
+        </svg>
+        <div style="min-width:0;">
+          <div class="detail-alert-title">Urgent Alert</div>
+          <div class="detail-alert-desc">${item.manualAlert ? "On — flagged until logged" : (overdue ? `Auto-overdue (${formatElapsedSince(last)} vs ${item.alertDays}d)` : "Flag as urgent in list & Alerts sort")}</div>
+        </div>
+      </div>
+      <button type="button" id="detail-toggle-alert" role="switch" aria-checked="${Boolean(item.manualAlert)}" aria-label="Toggle Urgent Alert" class="ios-switch ${item.manualAlert ? "on" : ""}">
+        <span class="ios-switch-knob"></span>
+      </button>
     </div>
 
     <div class="detail-stats">
@@ -1674,7 +1737,7 @@ function renderBatchPreview() {
           const item = state.items.find((i) => i.id === entry.itemId);
           if (!item) return "";
           const rgb = categoryRgbVar(item.kind, item.categoryId);
-          const overdue = isItemOverdue(item);
+          const alerted = isItemAlerted(item);
           return `
             <button
               type="button"
@@ -1690,7 +1753,7 @@ function renderBatchPreview() {
                     <span class="cat-dot" style="--cat-rgb: ${rgb};"></span>
                     <span class="item-name">${escapeHTML(item.name)}</span>
                     <span class="kind-tag ${item.kind === "change" ? "is-change" : ""}">${item.kind === "change" ? "To Change" : "To Buy"}</span>
-                    ${overdue ? `<span class="clears-alert-tag">Clears alert</span>` : ""}
+                    ${alerted ? `<span class="clears-alert-tag">Clears alert</span>` : ""}
                   </div>
                   <div class="item-line2">${escapeHTML(categoryName(item.kind, item.categoryId))}${item.note ? ` · ${escapeHTML(item.note)}` : ""}</div>
                 </div>
@@ -1760,6 +1823,7 @@ function commitBatchLog() {
     item.history.push({ id: makeId("h"), date: entryDate, note: entryNote });
     item.history.sort((a, b) => b.date.localeCompare(a.date));
     if (batchNote) item.note = batchNote;
+    item.manualAlert = false;
     item.needsAction = item.isRecurring ? true : false;
     item.updatedAt = ts;
     count++;
@@ -1773,6 +1837,40 @@ function commitBatchLog() {
   if (state.selectedItemId) renderDetailSheet();
   render();
   showUndoToast(`Logged ${count} ${count === 1 ? "item" : "items"} · ${formatDate(fallbackDate)}`);
+}
+
+function toggleSelectedBatchAlerts() {
+  if (!state.selectedBatchIds.length) return;
+  const selectedItems = state.selectedBatchIds
+    .map((id) => state.items.find((i) => i.id === id))
+    .filter(Boolean);
+  if (!selectedItems.length) return;
+
+  const targetVal = !selectedItems.every((i) => Boolean(i.manualAlert));
+  const ts = nowISO();
+  state.undoSnapshot = {
+    categories: structuredClone(state.categories),
+    changeCategories: structuredClone(state.changeCategories),
+    items: structuredClone(state.items),
+    deletedItemIds: structuredClone(state.deletedItemIds),
+    deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+    deletedChangeCategoryIds: structuredClone(state.deletedChangeCategoryIds),
+    deletedHistoryIds: structuredClone(state.deletedHistoryIds)
+  };
+  selectedItems.forEach((item) => {
+    item.manualAlert = targetVal;
+    item.updatedAt = ts;
+  });
+  state.multiSelectMode = false;
+  state.selectedBatchIds = [];
+  saveData();
+  if (state.selectedItemId) renderDetailSheet();
+  render();
+  showUndoToast(
+    targetVal
+      ? `Flagged alert on ${selectedItems.length} ${selectedItems.length === 1 ? "item" : "items"}`
+      : `Cleared alert on ${selectedItems.length} ${selectedItems.length === 1 ? "item" : "items"}`
+  );
 }
 
 function openDetail(id) {
@@ -2069,6 +2167,7 @@ function mergeAppData(localRaw, remoteRaw) {
       needsAction: Boolean(winner.needsAction),
       needsBuying: Boolean(winner.needsAction),
       alertDays: parseAlertDays(winner.alertDays),
+      manualAlert: Boolean(winner.manualAlert),
       note: winner.note || "",
       updatedAt: newestTime || nowISO(),
       history
@@ -2553,6 +2652,25 @@ document.getElementById("detail-content").addEventListener("click", (e) => {
     showUndoToast(`Deleted "${deletedName}"`);
     return;
   }
+  if (e.target.closest("#detail-toggle-alert")) {
+    const ts = nowISO();
+    state.undoSnapshot = {
+      categories: structuredClone(state.categories),
+      changeCategories: structuredClone(state.changeCategories),
+      items: structuredClone(state.items),
+      deletedItemIds: structuredClone(state.deletedItemIds),
+      deletedCategoryIds: structuredClone(state.deletedCategoryIds),
+      deletedChangeCategoryIds: structuredClone(state.deletedChangeCategoryIds),
+      deletedHistoryIds: structuredClone(state.deletedHistoryIds)
+    };
+    item.manualAlert = !item.manualAlert;
+    item.updatedAt = ts;
+    saveData();
+    renderDetailSheet();
+    render();
+    showUndoToast(item.manualAlert ? `Alert enabled for "${item.name}"` : `Alert cleared for "${item.name}"`);
+    return;
+  }
   if (e.target.closest("#detail-toggle-need")) {
     item.needsAction = !item.needsAction;
     item.updatedAt = nowISO();
@@ -2819,6 +2937,7 @@ document.getElementById("action-form").addEventListener("submit", (e) => {
   item.history.sort((a, b) => b.date.localeCompare(a.date));
   item.note = note;
   item.alertDays = alertDays;
+  item.manualAlert = false;
   item.needsAction = item.isRecurring ? true : false;
   item.updatedAt = nowISO();
 
@@ -2846,6 +2965,7 @@ document.getElementById("add-form").addEventListener("submit", (e) => {
     isRecurring: state.addRecurring,
     needsAction: true,
     alertDays,
+    manualAlert: false,
     note,
     updatedAt: nowISO(),
     history: []
@@ -2943,6 +3063,7 @@ document.getElementById("multi-select-clear-btn").addEventListener("click", () =
   render();
 });
 document.getElementById("multi-select-cancel-btn").addEventListener("click", exitMultiSelectMode);
+document.getElementById("multi-select-alert-btn").addEventListener("click", toggleSelectedBatchAlerts);
 document.getElementById("multi-select-confirm-btn").addEventListener("click", openMultiSelectConfirmSheet);
 
 document.getElementById("toggle-ai-config-btn").addEventListener("click", () => {

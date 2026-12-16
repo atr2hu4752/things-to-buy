@@ -110,12 +110,20 @@
     <!-- Multi-Select Floating Bar -->
     <div id="multi-select-bar" class="multi-select-bar hidden" role="region" aria-label="Batch selection">
       <div class="multi-select-left">
-        <span id="multi-select-count" class="multi-select-count">0 selected</span>
+        <span id="multi-select-count" class="multi-select-count">0 sel.</span>
         <button id="multi-select-clear-btn" type="button" class="sheet-muted-btn">Clear</button>
       </div>
       <div class="multi-select-right">
-        <button id="multi-select-cancel-btn" type="button" class="mini-text-btn">Cancel</button>
-        <button id="multi-select-confirm-btn" type="button" class="bought-btn">Log Bought →</button>
+        <button id="multi-select-cancel-btn" type="button" class="mini-text-btn" title="Cancel selection" aria-label="Cancel selection">✕</button>
+        <button id="multi-select-alert-btn" type="button" class="alert-toggle-pill">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" stroke-linejoin="round"></path>
+            <path d="M12 9v4" stroke-linecap="round"></path>
+            <circle cx="12" cy="17" r="1" fill="currentColor" stroke="none"></circle>
+          </svg>
+          <span id="multi-select-alert-label">Alert</span>
+        </button>
+        <button id="multi-select-confirm-btn" type="button" class="bought-btn">Log Bought</button>
       </div>
     </div>
 
